@@ -1,6 +1,7 @@
 from sqlmodel import SQLModel, create_engine
 from sqlalchemy.pool import NullPool
 from dotenv import load_dotenv
+from app.models.user import User
 import os
 
 load_dotenv()

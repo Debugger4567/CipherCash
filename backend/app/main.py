@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from app.database import create_db_and_tables
+from app.models.user import User  # Import models so SQLModel knows about them
 
 app = FastAPI()
 
