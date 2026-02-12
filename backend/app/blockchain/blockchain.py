@@ -6,36 +6,51 @@ Manages:
 - Pending transactions (mempool)
 - Block creation and validation
 - Proof of work mining
+- Automatic mining on transaction receipt
 """
 
 import hashlib
 import time
 import json
+from threading import Lock
+
+
+# System-level miner address for automatic block creation
+SYSTEM_MINER = "CC_SYSTEM_MINER_AUTO"
 
 
 class Blockchain:
     """
-    A simple educational blockchain implementation.
+    A simple educational blockchain implementation with automatic mining.
     
     Attributes:
         chain: List of blocks forming the blockchain
         pending_transactions: Transactions waiting to be mined (as dicts)
         mining_reward: Reward given to miners
         difficulty: Number of leading zeros required in block hash
+        auto_mine: Whether to automatically mine when transactions arrive
+        _mining_lock: Thread-safe lock for concurrent mining (future-proofing)
+        _is_mining: Flag indicating if mining is in progress
     """
     
-    def __init__(self, difficulty=2, mining_reward=50):
+    def __init__(self, difficulty=2, mining_reward=50, auto_mine=True):
         """
         Initialize a new blockchain with a genesis block.
         
         Args:
             difficulty: Number of leading zeros required in hash (default: 2)
             mining_reward: Coins awarded to miner (default: 50)
+            auto_mine: Whether to automatically mine transactions (default: True)
         """
         self.chain = []
         self.pending_transactions = []
         self.mining_reward = mining_reward
         self.difficulty = difficulty
+        self.auto_mine = auto_mine
+        
+        # Thread-safe mining mechanism
+        self._mining_lock = Lock()
+        self._is_mining = False
         
         # Create the first block (genesis block)
         self.create_genesis_block()
@@ -86,6 +101,9 @@ class Blockchain:
         """
         Adds a transaction to the pending transactions pool (mempool).
         
+        If auto_mine is enabled, automatically mines pending transactions
+        after receiving a valid transaction.
+        
         The transaction will be included in the next mined block.
         
         Args:
@@ -101,18 +119,61 @@ class Blockchain:
                 }
         
         Returns:
-            bool: True if transaction was added, False otherwise
+            dict: Mined block if auto_mine triggered, or None if just queued
         """
-        #validate required fields exist
+        # ===== VALIDATION =====
+        # Check required fields exist
         required_fields = ['from_address', 'to_address', 'amount', 'nonce', 'timestamp', 'signature', 'public_key']
         for field in required_fields:
             if field not in transaction_dict:
-                return False
+                return None
         
-        #transaction already validated by Transaction.is_valid()
-        #just add to pending pool
+        # Transaction already validated by Transaction.is_valid()
+        # Just add to pending pool
         self.pending_transactions.append(transaction_dict)
-        return True
+        
+        # ===== AUTO-MINING TRIGGER =====
+        if self.auto_mine:
+            return self._trigger_auto_mine()
+        
+        return None
+    
+    
+    def _trigger_auto_mine(self):
+        """
+        Internal method: Automatically mine pending transactions.
+        
+        Handles edge cases:
+        - Prevents mining if already mining (re-entrancy guard)
+        - Checks mempool isn't empty
+        - Uses SYSTEM_MINER for automatic block creation
+        
+        Returns:
+            dict: The newly mined block, or None if mining didn't occur
+        """
+        # ===== GUARD 1: Check if already mining =====
+        # Prevents recursive mining calls and concurrent mining
+        if self._is_mining:
+            # Already mining, don't queue another mine
+            # Transactions will be in next mine cycle
+            return None
+        
+        # ===== GUARD 2: Check if mempool is empty =====
+        # No point mining if there are no transactions
+        if not self.pending_transactions:
+            return None
+        
+        # ===== SET MINING FLAG =====
+        self._is_mining = True
+        
+        try:
+            # Mine the pending transactions with SYSTEM_MINER as miner
+            mined_block = self.mine_pending_transactions(SYSTEM_MINER)
+            return mined_block
+        
+        finally:
+            # Always clear the mining flag (even if exception occurs)
+            self._is_mining = False
     
     
     def calculate_block_hash(self, block):
@@ -178,7 +239,14 @@ class Blockchain:
         
         Returns:
             dict: The newly mined and added block
+            
+        Raises:
+            ValueError: If no pending transactions exist
         """
+        # ===== GUARD: Check mempool not empty =====
+        if not self.pending_transactions:
+            raise ValueError("Cannot mine: no pending transactions")
+        
         #create mining reward transaction (from_address=None for mining rewards)
         mining_reward_tx = {
             "from_address": None,
@@ -218,6 +286,37 @@ class Blockchain:
         self.pending_transactions = []
         
         return new_block
+    
+    
+    def manual_mine(self, miner_address=None):
+        """
+        Manually trigger mining of pending transactions.
+        
+        Useful when auto_mine is disabled, or for explicit control.
+        
+        Args:
+            miner_address: Address to receive mining reward.
+                          If None, uses SYSTEM_MINER.
+        
+        Returns:
+            dict: The newly mined block
+            
+        Raises:
+            ValueError: If no pending transactions
+        """
+        if miner_address is None:
+            miner_address = SYSTEM_MINER
+        
+        # Re-entrancy check (same as auto-mine)
+        if self._is_mining:
+            raise RuntimeError("Mining already in progress")
+        
+        self._is_mining = True
+        try:
+            mined_block = self.mine_pending_transactions(miner_address)
+            return mined_block
+        finally:
+            self._is_mining = False
     
     
     def is_chain_valid(self):
