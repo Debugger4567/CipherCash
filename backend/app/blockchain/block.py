@@ -1,4 +1,4 @@
-"""
+'''
 Block class for blockchain implementation.
 
 A block is an immutable container for transactions, cryptographically linked
@@ -12,16 +12,15 @@ to the previous block via hash chain. Each block has six fields:
 
 Determinism is critical: identical data must always produce identical hashes
 across all nodes, enabling network consensus.
-"""
+'''
 
 import hashlib
 import json
-from typing import Tuple
 from transaction import Transaction
 
 
 class Block:
-    """
+    '''
     Immutable block for blockchain with deterministic SHA-256 hashing.
     
     Design Principles:
@@ -29,16 +28,10 @@ class Block:
     - Immutability enforced (transactions tuple cannot be modified)
     - Deterministic hashing (same data → same hash, always)
     - Pure functions (compute_hash has no side effects)
-    """
+    '''
     
-    def __init__(
-        self, 
-        index: int, 
-        timestamp: float, 
-        transactions: Tuple[Transaction, ...], 
-        previous_hash: str
-    ):
-        """
+    def __init__(self, index, timestamp, transactions, previous_hash):
+        '''
         Create a new block with validation.
         
         Args:
@@ -54,8 +47,8 @@ class Block:
         Attributes after init:
             self.nonce: Proof-of-work counter (initialized = 0)
             self.hash: Block hash (initialized = "")
-        """
-        # Type validation
+        '''
+        #type validation
         if not isinstance(index, int):
             raise TypeError(f"index must be int, got {type(index).__name__}")
         if not isinstance(timestamp, (int, float)):
@@ -65,7 +58,7 @@ class Block:
         if not isinstance(previous_hash, str):
             raise TypeError(f"previous_hash must be str, got {type(previous_hash).__name__}")
         
-        # Value validation
+        #value validation
         if index < 0:
             raise ValueError(f"index must be non-negative, got {index}")
         if timestamp < 0:
@@ -80,18 +73,29 @@ class Block:
                 f"(expected 64 hex characters or special value like 'genesis')"
             )
         
-        # Store attributes (immutable after creation)
+        #store attributes (immutable after creation)
         self.index = index
         self.timestamp = timestamp
-        self.transactions = transactions  # Tuple is immutable
+        self.transactions = transactions
         self.previous_hash = previous_hash
         
-        # Mining fields (modified during proof-of-work)
+        #mining fields (modified during proof-of-work)
         self.nonce = 0
         self.hash = ""
+
+    def __repr__(self):
+        hash_preview = f"{self.hash[:8]}..." if self.hash else "unmined"
+        return (
+            "Block("
+            f"index={self.index}, "
+            f"hash={hash_preview}, "
+            f"nonce={self.nonce}, "
+            f"tx_count={len(self.transactions)}"
+            ")"
+        )
     
-    def compute_hash(self, nonce: int) -> str:
-        """
+    def compute_hash(self, nonce):
+        '''
         Deterministically compute SHA-256 hash of this block.
         
         This method produces identical output for identical data across all nodes,
@@ -121,37 +125,37 @@ class Block:
         - Irreversible: Cannot recover data from hash (SHA-256 is one-way)
         - Avalanche effect: 1-bit data change → ~50% of hash bits flip
         - Cross-compatible: Identical output across Python/Go/Rust/JavaScript
-        """
+        '''
         if not isinstance(nonce, int):
             raise TypeError(f"nonce must be int, got {type(nonce).__name__}")
         
-        # Construct the exact data to hash
-        # CRITICAL: Excludes self.hash (stored hash) to avoid circular dependency
+        #construct the exact data to hash
+        #critical: excludes self.hash (stored hash) to avoid circular dependency
         block_data = {
             "index": self.index,
             "timestamp": self.timestamp,
-            "transactions": self.transactions,  # Tuple serializes as JSON array
+            "transactions": self.transactions,
             "previous_hash": self.previous_hash,
             "nonce": nonce
         }
         
-        # CRITICAL: sort_keys=True ensures field ordering is always identical
-        # This is essential for consensus: same data on all nodes = same JSON = same hash
-        # separators=(',', ':') removes whitespace for compact representation
+        #critical: sort_keys=true ensures field ordering is always identical
+        #this is essential for consensus: same data on all nodes = same json = same hash
+        #separators=(',', ':') removes whitespace for compact representation
         json_string = json.dumps(block_data, sort_keys=True, separators=(',', ':'))
         
-        # Convert string to bytes using UTF-8 (standard, deterministic encoding)
+        #convert string to bytes using utf-8 (standard, deterministic encoding)
         block_bytes = json_string.encode('utf-8')
         
-        # Compute SHA-256 hash of the bytes
+        #compute sha-256 hash of the bytes
         hash_object = hashlib.sha256(block_bytes)
         
-        # Return as hexadecimal string (64 character lowercase hex digest)
+        #return as hexadecimal string (64 character lowercase hex digest)
         return hash_object.hexdigest()
     
     @staticmethod
-    def _is_valid_hex(value: str) -> bool:
-        """
+    def _is_valid_hex(value):
+        '''
         Check if string is valid hex format or special blockchain values.
         
         Accepts:
@@ -163,17 +167,17 @@ class Block:
         
         Returns:
             bool: True if valid hex or "genesis", False otherwise
-        """
-        # Accept special genesis block marker
+        '''
+        #accept special genesis block marker
         if value == "genesis":
             return True
         
-        # Validate hex format: even length and all valid hex characters
-        if len(value) % 2 != 0:  # Hex strings should have even length
+        #validate hex format: even length and all valid hex characters
+        if len(value) % 2 != 0:
             return False
         
         try:
-            int(value, 16)  # Try to parse as hex
+            int(value, 16)
             return True
         except ValueError:
             return False

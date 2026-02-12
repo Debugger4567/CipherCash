@@ -1,4 +1,4 @@
-"""
+'''
 blockchain.py - Core blockchain implementation for CipherCash
 
 Manages:
@@ -7,7 +7,7 @@ Manages:
 - Block creation and validation
 - Proof of work mining
 - Automatic mining on transaction receipt
-"""
+'''
 
 import hashlib
 import time
@@ -15,12 +15,12 @@ import json
 from threading import Lock
 
 
-# System-level miner address for automatic block creation
+#system-level miner address for automatic block creation
 SYSTEM_MINER = "CC_SYSTEM_MINER_AUTO"
 
 
 class Blockchain:
-    """
+    '''
     A simple educational blockchain implementation with automatic mining.
     
     Attributes:
@@ -31,33 +31,33 @@ class Blockchain:
         auto_mine: Whether to automatically mine when transactions arrive
         _mining_lock: Thread-safe lock for concurrent mining (future-proofing)
         _is_mining: Flag indicating if mining is in progress
-    """
+    '''
     
     def __init__(self, difficulty=2, mining_reward=50, auto_mine=True):
-        """
+        '''
         Initialize a new blockchain with a genesis block.
         
         Args:
             difficulty: Number of leading zeros required in hash (default: 2)
             mining_reward: Coins awarded to miner (default: 50)
             auto_mine: Whether to automatically mine transactions (default: True)
-        """
+        '''
         self.chain = []
         self.pending_transactions = []
         self.mining_reward = mining_reward
         self.difficulty = difficulty
         self.auto_mine = auto_mine
         
-        # Thread-safe mining mechanism
+        #thread-safe mining mechanism
         self._mining_lock = Lock()
         self._is_mining = False
         
-        # Create the first block (genesis block)
+        #create the first block (genesis block)
         self.create_genesis_block()
     
     
     def create_genesis_block(self):
-        """
+        '''
         Creates the first block in the blockchain (Block #0).
         
         The genesis block has:
@@ -65,7 +65,7 @@ class Blockchain:
         - Previous hash: "0" (no predecessor)
         - Empty transactions
         - Current timestamp
-        """
+        '''
         genesis_block = {
             'index': 0,
             'timestamp': time.time(),
@@ -75,7 +75,7 @@ class Blockchain:
             'hash': ''
         }
         
-        # Calculate hash for genesis block
+        #calculate hash for genesis block
         genesis_block['hash'] = self._calculate_hash(
             genesis_block['index'],
             genesis_block['timestamp'],
@@ -88,17 +88,17 @@ class Blockchain:
     
     
     def get_latest_block(self):
-        """
+        '''
         Returns the most recent block in the chain.
         
         Returns:
             dict: The last block in the chain
-        """
+        '''
         return self.chain[-1]
     
     
     def add_transaction(self, transaction_dict):
-        """
+        '''
         Adds a transaction to the pending transactions pool (mempool).
         
         If auto_mine is enabled, automatically mines pending transactions
@@ -120,19 +120,18 @@ class Blockchain:
         
         Returns:
             dict: Mined block if auto_mine triggered, or None if just queued
-        """
-        # ===== VALIDATION =====
-        # Check required fields exist
+        '''
+        #validation: check required fields exist
         required_fields = ['from_address', 'to_address', 'amount', 'nonce', 'timestamp', 'signature', 'public_key']
         for field in required_fields:
             if field not in transaction_dict:
                 return None
         
-        # Transaction already validated by Transaction.is_valid()
-        # Just add to pending pool
+        #transaction already validated by Transaction.is_valid()
+        #just add to pending pool
         self.pending_transactions.append(transaction_dict)
         
-        # ===== AUTO-MINING TRIGGER =====
+        #auto-mining trigger
         if self.auto_mine:
             return self._trigger_auto_mine()
         
@@ -140,7 +139,7 @@ class Blockchain:
     
     
     def _trigger_auto_mine(self):
-        """
+        '''
         Internal method: Automatically mine pending transactions.
         
         Handles edge cases:
@@ -150,34 +149,34 @@ class Blockchain:
         
         Returns:
             dict: The newly mined block, or None if mining didn't occur
-        """
-        # ===== GUARD 1: Check if already mining =====
-        # Prevents recursive mining calls and concurrent mining
+        '''
+        #guard 1: check if already mining
+        #prevents recursive mining calls and concurrent mining
         if self._is_mining:
-            # Already mining, don't queue another mine
-            # Transactions will be in next mine cycle
+            #already mining, don't queue another mine
+            #transactions will be in next mine cycle
             return None
         
-        # ===== GUARD 2: Check if mempool is empty =====
-        # No point mining if there are no transactions
+        #guard 2: check if mempool is empty
+        #no point mining if there are no transactions
         if not self.pending_transactions:
             return None
         
-        # ===== SET MINING FLAG =====
+        #set mining flag
         self._is_mining = True
         
         try:
-            # Mine the pending transactions with SYSTEM_MINER as miner
+            #mine the pending transactions with SYSTEM_MINER as miner
             mined_block = self.mine_pending_transactions(SYSTEM_MINER)
             return mined_block
         
         finally:
-            # Always clear the mining flag (even if exception occurs)
+            #always clear the mining flag (even if exception occurs)
             self._is_mining = False
     
     
     def calculate_block_hash(self, block):
-        """
+        '''
         Calculate the hash for a block dictionary (public interface).
         
         Args:
@@ -185,7 +184,7 @@ class Blockchain:
         
         Returns:
             str: 64-character hexadecimal SHA-256 hash
-        """
+        '''
         return self._calculate_hash(
             block['index'],
             block['timestamp'],
@@ -196,7 +195,7 @@ class Blockchain:
     
     
     def mine_block(self, block):
-        """
+        '''
         Performs proof-of-work mining to find a valid hash for the block.
         
         Args:
@@ -204,7 +203,7 @@ class Blockchain:
         
         Returns:
             tuple: (nonce, hash) - The nonce and hash that satisfy difficulty
-        """
+        '''
         #create difficulty target (e.g., difficulty=2 → "00")
         target = '0' * self.difficulty
         
@@ -231,7 +230,7 @@ class Blockchain:
     
     
     def mine_pending_transactions(self, miner_address):
-        """
+        '''
         Mines all pending transactions into a new block and adds it to the chain.
         
         Args:
@@ -242,8 +241,8 @@ class Blockchain:
             
         Raises:
             ValueError: If no pending transactions exist
-        """
-        # ===== GUARD: Check mempool not empty =====
+        '''
+        #guard: check mempool not empty
         if not self.pending_transactions:
             raise ValueError("Cannot mine: no pending transactions")
         
@@ -289,7 +288,7 @@ class Blockchain:
     
     
     def manual_mine(self, miner_address=None):
-        """
+        '''
         Manually trigger mining of pending transactions.
         
         Useful when auto_mine is disabled, or for explicit control.
@@ -303,11 +302,11 @@ class Blockchain:
             
         Raises:
             ValueError: If no pending transactions
-        """
+        '''
         if miner_address is None:
             miner_address = SYSTEM_MINER
         
-        # Re-entrancy check (same as auto-mine)
+        #re-entrancy check (same as auto-mine)
         if self._is_mining:
             raise RuntimeError("Mining already in progress")
         
@@ -320,12 +319,12 @@ class Blockchain:
     
     
     def is_chain_valid(self):
-        """
+        '''
         Validates the entire blockchain for integrity and authenticity.
         
         Returns:
             tuple: (is_valid, error_message)
-        """
+        '''
         #difficulty target
         target = '0' * self.difficulty
         
@@ -334,7 +333,7 @@ class Blockchain:
             current_block = self.chain[i]
             previous_block = self.chain[i - 1]
             
-            #===== CHECK 1: Hash Correctness =====
+            #check 1: hash correctness
             recalculated_hash = self._calculate_hash(
                 current_block['index'],
                 current_block['timestamp'],
@@ -346,11 +345,11 @@ class Blockchain:
             if current_block['hash'] != recalculated_hash:
                 return False, f"Block #{current_block['index']}: Hash mismatch (tampered data)"
             
-            #===== CHECK 2: Chain Linkage =====
+            #check 2: chain linkage
             if current_block['previous_hash'] != previous_block['hash']:
                 return False, f"Block #{current_block['index']}: Chain linkage broken"
             
-            #===== CHECK 3: Difficulty Compliance =====
+            #check 3: difficulty compliance
             if not current_block['hash'].startswith(target):
                 return False, f"Block #{current_block['index']}: Insufficient proof-of-work"
         
@@ -359,7 +358,7 @@ class Blockchain:
     
     
     def get_balance(self, address):
-        """
+        '''
         Calculates the current balance of an address.
         
         Args:
@@ -367,7 +366,7 @@ class Blockchain:
         
         Returns:
             float: Current balance
-        """
+        '''
         balance = 0.0
         
         #scan all blocks in the blockchain
@@ -386,7 +385,7 @@ class Blockchain:
     
     
     def get_transaction_count(self, address):
-        """
+        '''
         Counts the number of transactions sent by an address (next nonce).
         
         Args:
@@ -394,7 +393,7 @@ class Blockchain:
         
         Returns:
             int: Number of transactions sent (nonce for next transaction)
-        """
+        '''
         transaction_count = 0
         
         #scan all blocks in the blockchain
@@ -408,7 +407,7 @@ class Blockchain:
     
     
     def _calculate_hash(self, index, timestamp, transactions, previous_hash, nonce):
-        """
+        '''
         Internal hash calculation (MUST be deterministic).
         
         Args:
@@ -420,7 +419,7 @@ class Blockchain:
         
         Returns:
             str: Hexadecimal SHA-256 hash
-        """
+        '''
         #concatenate all block data in FIXED order
         block_string = (
             f"{index}"
