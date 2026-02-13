@@ -1,18 +1,222 @@
-from fastapi import FastAPI
-from app.database import create_db_and_tables
-from app.models.user import User  # Import models so SQLModel knows about them
+"""
+main.py - FastAPI application entry point
 
-app = FastAPI()
+Handles:
+- Application startup (initialize blockchain, database)
+- Application shutdown (cleanup, close connections)
+- API routes (health, blockchain, transactions)
+- Error handling
+"""
+
+import logging
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+# Import database functions
+from app.database.database import check_database, close_pool
+from app.database.block_repository import verify_database_integrity, get_blockchain_stats
+
+# Import blockchain
+from app.blockchain.blockchain import Blockchain
+
+# Configure logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+# Create FastAPI app
+app = FastAPI(
+    title="CipherCash API",
+    description="Secure blockchain payment system",
+    version="1.0.0"
+)
+
+# Add CORS middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Global blockchain instance
+blockchain = None
+
+
+# ===== STARTUP HOOKS =====
 
 @app.on_event("startup")
-def on_startup():
+async def startup_event():
+    """
+    Initialize application on startup:
+    1. Check database connection
+    2. Verify database structure
+    3. Initialize blockchain (loads from DB or creates genesis)
+    4. Verify chain integrity
+    """
+    global blockchain
+    
+    logger.info("=" * 80)
+    logger.info("🚀 STARTING CIPHERCASH API")
+    logger.info("=" * 80)
+    
+    # ===== CHECK DATABASE CONNECTION =====
+    logger.info("\n📂 Step 1: Checking database connection...")
+    is_connected, msg = check_database()
+    logger.info(msg)
+    
+    if not is_connected:
+        logger.error("❌ Cannot start without database connection")
+        raise RuntimeError("Database connection failed")
+    
+    # ===== VERIFY DATABASE STRUCTURE =====
+    logger.info("\n📊 Step 2: Verifying database structure...")
+    is_valid, msg = verify_database_integrity()
+    logger.info(msg)
+    
+    if not is_valid:
+        logger.error("❌ Database structure invalid")
+        raise RuntimeError("Database integrity check failed")
+    
+    # ===== INITIALIZE BLOCKCHAIN =====
+    logger.info("\n⛓️  Step 3: Initializing blockchain...")
     try:
-        create_db_and_tables()
+        blockchain = Blockchain(
+            difficulty=2,
+            mining_reward=50,
+            auto_mine=False,
+            load_from_db=True  # Load from database
+        )
+        logger.info(f"✅ Blockchain initialized with {len(blockchain.chain)} blocks")
     except Exception as e:
-        print("⚠️ Database not ready:", e)
+        logger.error(f"❌ Failed to initialize blockchain: {e}")
+        raise
+    
+    # ===== VERIFY CHAIN INTEGRITY =====
+    logger.info("\n🔍 Step 4: Verifying chain integrity...")
+    valid, error = blockchain.is_chain_valid()
+    
+    if valid:
+        logger.info("✅ Chain integrity verified")
+    else:
+        logger.error(f"❌ Chain integrity check failed: {error}")
+        raise RuntimeError(f"Chain validation failed: {error}")
+    
+    logger.info("\n" + "=" * 80)
+    logger.info("✅ STARTUP COMPLETE - API READY")
+    logger.info("=" * 80 + "\n")
 
 
-@app.get("/")
-def root():
-    return {"status": "ok"}
+# ===== SHUTDOWN HOOKS =====
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    """
+    Graceful shutdown:
+    1. Log shutdown event
+    2. Close database connection pool
+    3. Flush any pending transactions (optional)
+    """
+    logger.info("\n" + "=" * 80)
+    logger.info("🛑 SHUTTING DOWN CIPHERCASH API")
+    logger.info("=" * 80)
+    
+    logger.info("\n📂 Step 1: Closing database connections...")
+    close_pool()
+    logger.info("✅ Connection pool closed")
+    
+    logger.info("\n" + "=" * 80)
+    logger.info("✅ SHUTDOWN COMPLETE")
+    logger.info("=" * 80 + "\n")
+
+
+# ===== HEALTH CHECK ENDPOINT =====
+
+@app.get("/health")
+async def health():
+    """
+    Health check endpoint.
+    
+    Returns:
+        dict: Status and database info
+    """
+    is_connected, msg = check_database()
+    
+    return {
+        "status": "ok" if is_connected else "error",
+        "database": msg,
+        "blockchain": {
+            "blocks": len(blockchain.chain) if blockchain else 0,
+            "pending_transactions": len(blockchain.pending_transactions) if blockchain else 0
+        }
+    }
+
+
+# ===== BLOCKCHAIN STATS ENDPOINT =====
+
+@app.get("/blockchain/stats")
+async def blockchain_stats_endpoint():
+    """
+    Get blockchain statistics.
+    
+    Returns:
+        dict: Statistics (blocks, transactions, volume)
+    """
+    stats = get_blockchain_stats()
+    
+    return {
+        "blocks": stats['total_blocks'],
+        "transactions": stats['total_transactions'],
+        "total_volume": stats['total_volume'],
+        "pending_transactions": len(blockchain.pending_transactions) if blockchain else 0
+    }
+
+
+# ===== BLOCKCHAIN INFO ENDPOINT =====
+
+@app.get("/blockchain/info")
+async def blockchain_info():
+    """
+    Get blockchain information.
+    
+    Returns:
+        dict: Chain length, mining reward, difficulty
+    """
+    if not blockchain:
+        return {"error": "Blockchain not initialized"}
+    
+    return {
+        "chain_length": len(blockchain.chain),
+        "mining_reward": blockchain.mining_reward,
+        "difficulty": blockchain.difficulty,
+        "auto_mine": blockchain.auto_mine,
+        "latest_block": {
+            "index": blockchain.get_latest_block()['index'],
+            "hash": blockchain.get_latest_block()['hash'][:16] + "...",
+            "timestamp": blockchain.get_latest_block()['timestamp']
+        }
+    }
+
+
+# ===== ERROR HANDLERS =====
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request, exc):
+    """Handle unexpected errors"""
+    logger.error(f"❌ Unexpected error: {exc}")
+    return {
+        "error": "Internal server error",
+        "detail": str(exc)
+    }
+
+
+if __name__ == "__main__":
+    import uvicorn
+    
+    uvicorn.run(
+        "app.main:app",
+        host="0.0.0.0",
+        port=8000,
+        reload=False
+    )
 

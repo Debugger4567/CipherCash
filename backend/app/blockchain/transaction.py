@@ -6,173 +6,200 @@ Handles:
 - Validating transactions
 - Signing transactions
 - Serializing/deserializing transactions
+- Transaction hash calculation (tx_hash included in dict)
 """
 
-import time
 import hashlib
 import json
-from app.blockchain.wallet import verify_signature, get_address_from_public_key, sign_transaction
+import base64
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.hazmat.backends import default_backend
 
 
 class Transaction:
     """
     Represents a single transaction on the CipherCash blockchain.
     
-    A transaction transfers coins from sender to receiver and must be signed
-    to prove authorization.
+    Attributes:
+        from_address: Sender address (None for mining rewards)
+        to_address: Recipient address
+        amount: Amount to send (CC)
+        nonce: Transaction sequence number (prevents replay attacks)
+        timestamp: Unix timestamp
+        signature: Digital signature (base64)
+        public_key: Sender's public key (PEM format)
+        tx_hash: SHA-256 hash of transaction (calculated automatically)
     """
     
     def __init__(self, from_address, to_address, amount, nonce):
         """
-        Creates transaction object.
+        Create a new transaction.
         
         Args:
-            from_address: Sender's wallet address or None for mining reward
-            to_address: Recipient's wallet address
-            amount: Amount of CipherCash coins
-            nonce: Sender's transaction counter
+            from_address: Sender address
+            to_address: Recipient address
+            amount: Amount to send
+            nonce: Transaction sequence number
         """
         self.from_address = from_address
         self.to_address = to_address
         self.amount = amount
         self.nonce = nonce
-        self.timestamp = time.time()
-        
-        # Added later by sender
+        self.timestamp = None
         self.signature = None
         self.public_key = None
+        self.tx_hash = None  # Will be calculated when converted to dict
     
     
-    def to_string_for_signing(self):
+    def sign(self, private_key, password=None):
         """
-        Returns deterministic string for signing.
-        
-        Format: "FROM->TO->AMOUNT->NONCE->TIMESTAMP"
-        
-        Must always produce identical output for identical data.
-        Sender signs this string, verifier recreates it.
-        Any change → signature fails.
-        """
-        return f"{self.from_address}->{self.to_address}->{self.amount}->{self.nonce}->{self.timestamp}"
-    
-    
-    def calculate_hash(self):
-        """
-        Creates transaction ID by hashing all fields.
-        
-        Uses JSON serialization for future-proof hashing.
-        
-        Returns:
-            str: SHA256 hash as hexadecimal string
-        """
-        #sort keys for deterministic ordering
-        transaction_json = json.dumps(self.to_dict(), sort_keys=True)
-        return hashlib.sha256(transaction_json.encode('utf-8')).hexdigest()
-    
-    
-    def sign(self, private_key_str, password=None):
-        """
-        Sign transaction with sender's private key.
+        Sign the transaction with the sender's private key.
         
         Args:
-            private_key_str: Sender's private key as PEM string
-            password: Password if key is encrypted (optional)
-        
-        Returns:
-            bool: True if signing successful
+            private_key: Sender's private key (PEM format)
+            password: Password for encrypted private keys (optional)
         """
-        #prevent signing mining rewards
-        if self.from_address is None:
-            return False
+        from cryptography.hazmat.primitives import serialization
         
         try:
-            #get string that needs to be signed
-            message = self.to_string_for_signing()
+            # Load private key
+            if isinstance(private_key, str):
+                if password:
+                    private_key = serialization.load_pem_private_key(
+                        private_key.encode(),
+                        password=password.encode(),
+                        backend=default_backend()
+                    )
+                else:
+                    private_key = serialization.load_pem_private_key(
+                        private_key.encode(),
+                        password=None,
+                        backend=default_backend()
+                    )
             
-            #sign it using wallet.py's sign_transaction function
-            self.signature = sign_transaction(message, private_key_str, password=password)
-            return True
+            # Create transaction message (without signature)
+            message = self._get_transaction_message()
+            
+            # Sign the message
+            signature = private_key.sign(
+                message.encode(),
+                padding.PSS(
+                    mgf=padding.MGF1(hashes.SHA256()),
+                    salt_length=padding.PSS.MAX_LENGTH
+                ),
+                hashes.SHA256()
+            )
+            
+            # Store signature as base64
+            self.signature = base64.b64encode(signature).decode()
+        
         except Exception as e:
-            return False
+            raise ValueError(f"Failed to sign transaction: {e}")
     
     
     def is_valid(self):
         """
-        Core security method - validates transaction legitimacy.
-        
-        Checks:
-        A) Mining reward case (no signature needed)
-        B) Address format validation
-        C) Amount validation (must be > 0)
-        D) Signature exists
-        E) Public key matches address
-        F) Signature verification
+        Validate the transaction signature.
         
         Returns:
-            bool: True if all checks pass
+            bool: True if signature is valid, False otherwise
         """
-        
-        #===== A) MINING REWARD CHECK =====
-        #mining rewards have from_address = None (no sender)
+        # Mining rewards (from_address=None) are always valid
         if self.from_address is None:
-            return self.amount > 0
+            return True
         
-        
-        #===== B) ADDRESS FORMAT VALIDATION =====
-        #both addresses must exist and start with "CC"
-        if not self.from_address or not self.to_address:
-            return False
-        
-        if not self.from_address.startswith("CC") or not self.to_address.startswith("CC"):
-            return False
-        
-        if self.from_address == self.to_address:
-            return False
-        
-        
-        #===== C) AMOUNT VALIDATION =====
-        #amount must be positive
-        if self.amount <= 0:
-            return False
-        
-        
-        #===== D) SIGNATURE AND PUBLIC KEY EXIST =====
         if not self.signature or not self.public_key:
             return False
         
+        try:
+            from cryptography.hazmat.primitives import serialization
+            
+            # Load public key
+            public_key = serialization.load_pem_public_key(
+                self.public_key.encode(),
+                backend=default_backend()
+            )
+            
+            # Get transaction message (same as when signing)
+            message = self._get_transaction_message()
+            
+            # Verify signature
+            signature_bytes = base64.b64decode(self.signature)
+            public_key.verify(
+                signature_bytes,
+                message.encode(),
+                padding.PSS(
+                    mgf=padding.MGF1(hashes.SHA256()),
+                    salt_length=padding.PSS.MAX_LENGTH
+                ),
+                hashes.SHA256()
+            )
+            
+            return True
         
-        #===== E) PUBLIC KEY MATCHES ADDRESS =====
-        #verify public key corresponds to sender address
-        derived_address = get_address_from_public_key(self.public_key)
-        if derived_address != self.from_address:
+        except Exception:
             return False
+    
+    
+    def _get_transaction_message(self):
+        """
+        Get the message that gets signed (excludes signature itself).
         
+        Returns:
+            str: Serialized transaction data (excluding signature)
+        """
+        # Create dict without signature for signing
+        data = {
+            "from_address": self.from_address,
+            "to_address": self.to_address,
+            "amount": self.amount,
+            "nonce": self.nonce,
+            "timestamp": self.timestamp
+        }
         
-        #===== F) SIGNATURE VERIFICATION =====
-        #use wallet.py to verify ECDSA signature
-        message = self.to_string_for_signing()
-        is_signed = verify_signature(message, self.signature, self.public_key)
+        # Serialize consistently
+        return json.dumps(data, sort_keys=True)
+    
+    
+    def calculate_hash(self):
+        """
+        Calculate SHA-256 hash of transaction.
         
-        if not is_signed:
-            return False
+        Hash includes all transaction data (including signature).
+        This is used for transaction ID in database.
         
-        
-        #✅ ALL CHECKS PASSED
-        return True
+        Returns:
+            str: SHA-256 hash (hex)
+        """
+        tx_json = json.dumps(self.to_dict(), sort_keys=True)
+        return hashlib.sha256(tx_json.encode('utf-8')).hexdigest()
     
     
     def to_dict(self):
         """
-        Convert transaction to dictionary.
+        Convert transaction to dictionary for storage/transmission.
         
-        Used for:
-        - API responses
-        - Database storage
-        - Blockchain storage
+        IMPORTANT: Automatically calculates and includes tx_hash!
         
         Returns:
-            dict: Transaction data
+            dict: Transaction dictionary with tx_hash
         """
+        # Calculate hash if not already done
+        if self.tx_hash is None:
+            # Temporarily create dict without hash for calculation
+            temp_dict = {
+                "from_address": self.from_address,
+                "to_address": self.to_address,
+                "amount": self.amount,
+                "nonce": self.nonce,
+                "timestamp": self.timestamp,
+                "signature": self.signature,
+                "public_key": self.public_key
+            }
+            temp_json = json.dumps(temp_dict, sort_keys=True)
+            self.tx_hash = hashlib.sha256(temp_json.encode('utf-8')).hexdigest()
+        
         return {
             "from_address": self.from_address,
             "to_address": self.to_address,
@@ -180,52 +207,59 @@ class Transaction:
             "nonce": self.nonce,
             "timestamp": self.timestamp,
             "signature": self.signature,
-            "public_key": self.public_key
+            "public_key": self.public_key,
+            "tx_hash": self.tx_hash  # ✅ NOW INCLUDED IN DICT
         }
     
     
     @staticmethod
-    def from_dict(data):
+    def from_dict(tx_dict):
         """
-        Creates Transaction object from dictionary.
-        
-        Used for:
-        - Loading from database
-        - Receiving from API
-        - Rebuilding transactions in blockchain
+        Create transaction from dictionary.
         
         Args:
-            data: Dictionary with transaction fields
+            tx_dict: Transaction dictionary
         
         Returns:
-            Transaction: Reconstructed transaction
+            Transaction: Reconstructed transaction object
         """
         tx = Transaction(
-            from_address=data.get("from_address"),
-            to_address=data.get("to_address"),
-            amount=data.get("amount"),
-            nonce=data.get("nonce")
+            from_address=tx_dict['from_address'],
+            to_address=tx_dict['to_address'],
+            amount=tx_dict['amount'],
+            nonce=tx_dict['nonce']
         )
-        tx.timestamp = data.get("timestamp", time.time())
-        tx.signature = data.get("signature")
-        tx.public_key = data.get("public_key")
+        tx.timestamp = tx_dict.get('timestamp')
+        tx.signature = tx_dict.get('signature')
+        tx.public_key = tx_dict.get('public_key')
+        tx.tx_hash = tx_dict.get('tx_hash')
+        
         return tx
     
     
     def __repr__(self):
-        """String representation for debugging."""
-        return f"Transaction({self.from_address} -> {self.to_address}: {self.amount} CC)"
+        """String representation"""
+        return (
+            f"Transaction("
+            f"from={self.from_address[:12] if self.from_address else 'None'}..., "
+            f"to={self.to_address[:12]}..., "
+            f"amount={self.amount}, "
+            f"nonce={self.nonce}"
+            f")"
+        )
 
 
-#===== TESTING =====
+# ===== TESTING =====
 if __name__ == "__main__":
-    from app.blockchain.wallet import generate_keypair
+    # ✅ FIXED: Import the missing function
+    from app.blockchain.wallet import generate_keypair, get_address_from_public_key
+    from time import time
     
     print("=" * 60)
     print("🧪 TRANSACTION VALIDATION TEST")
     print("=" * 60)
     
-    #generate two wallets
+    # Generate two wallets
     alice_private, alice_public = generate_keypair(password="alice_pass")
     bob_private, bob_public = generate_keypair(password="bob_pass")
     
@@ -236,12 +270,13 @@ if __name__ == "__main__":
     print(f"Bob's address: {bob_address}")
     
     
-    #===== TEST 1: Valid Transaction =====
+    # ===== TEST 1: Valid Transaction =====
     print("\n" + "=" * 60)
     print("✅ TEST 1: Valid Transaction")
     print("=" * 60)
     
     tx1 = Transaction(alice_address, bob_address, 10.5, nonce=0)
+    tx1.timestamp = time()
     print(f"Created: {tx1}")
     
     tx1.sign(alice_private, password="alice_pass")
@@ -256,12 +291,13 @@ if __name__ == "__main__":
         print("❌ FAILED: Should be valid!\n")
     
     
-    #===== TEST 2: Tampered Amount =====
+    # ===== TEST 2: Tampered Amount =====
     print("\n" + "=" * 60)
     print("❌ TEST 2: Tampered Amount")
     print("=" * 60)
     
     tx2 = Transaction(alice_address, bob_address, 10.5, nonce=1)
+    tx2.timestamp = time()
     tx2.sign(alice_private, password="alice_pass")
     tx2.public_key = alice_public
     
@@ -277,12 +313,13 @@ if __name__ == "__main__":
         print("❌ FAILED: Should reject tampered amount!\n")
     
     
-    #===== TEST 3: Wrong Public Key =====
+    # ===== TEST 3: Wrong Public Key =====
     print("\n" + "=" * 60)
     print("❌ TEST 3: Wrong Public Key")
     print("=" * 60)
     
     tx3 = Transaction(alice_address, bob_address, 5.0, nonce=2)
+    tx3.timestamp = time()
     tx3.sign(alice_private, password="alice_pass")
     tx3.public_key = bob_public
     
@@ -297,12 +334,13 @@ if __name__ == "__main__":
         print("❌ FAILED: Should reject wrong key!\n")
     
     
-    #===== TEST 4: Mining Reward =====
+    # ===== TEST 4: Mining Reward =====
     print("\n" + "=" * 60)
     print("✅ TEST 4: Mining Reward (no signature needed)")
     print("=" * 60)
     
     mining_reward = Transaction(None, bob_address, 50, nonce=0)
+    mining_reward.timestamp = time()
     print(f"Mining reward: {mining_reward}")
     print(f"Sender: None (mining reward)")
     print(f"No signature needed!")
@@ -315,17 +353,19 @@ if __name__ == "__main__":
         print("❌ FAILED: Mining reward should be valid!\n")
     
     
-    #===== TEST 5: to_dict / from_dict =====
+    # ===== TEST 5: to_dict / from_dict =====
     print("\n" + "=" * 60)
     print("🔄 TEST 5: Serialization (to_dict / from_dict)")
     print("=" * 60)
     
     tx5 = Transaction(alice_address, bob_address, 7.5, nonce=5)
+    tx5.timestamp = time()
     tx5.sign(alice_private, password="alice_pass")
     tx5.public_key = alice_public
     
     tx_dict = tx5.to_dict()
     print(f"Converted to dict ✓")
+    print(f"  tx_hash in dict: {tx_dict.get('tx_hash', 'MISSING')[:16]}...")
     
     tx5_restored = Transaction.from_dict(tx_dict)
     print(f"Restored from dict ✓")

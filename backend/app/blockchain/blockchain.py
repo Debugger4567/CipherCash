@@ -2,435 +2,468 @@
 blockchain.py - Core blockchain implementation for CipherCash
 
 Manages:
-- Chain of blocks (immutable ledger)
-- Pending transactions (mempool)
+- Chain of Block objects (immutable ledger)
+- Pending transactions (mempool, stored as dicts)
 - Block creation and validation
 - Proof of work mining
 - Automatic mining on transaction receipt
+- Dict export for storage/API
+
+CRITICAL SECURITY:
+- Double-spending prevention (balance checking)
+- Nonce sequence validation (replay attack prevention)
+- Transaction signature validation
+- Balance enforcement before mining
 '''
 
-import hashlib
-import time
-import json
+import logging
 from threading import Lock
+from time import time
+from app.blockchain.block import Block
+from app.database.block_repository import save_block_with_transactions, load_blocks_from_db
+from decimal import Decimal
+
+# Configure logger
+logger = logging.getLogger(__name__)
 
 
-#system-level miner address for automatic block creation
+# System miner address for automatic block creation
 SYSTEM_MINER = "CC_SYSTEM_MINER_AUTO"
 
 
 class Blockchain:
     '''
-    A simple educational blockchain implementation with automatic mining.
+    A dict-based blockchain with atomic database persistence.
     
-    Attributes:
-        chain: List of blocks forming the blockchain
-        pending_transactions: Transactions waiting to be mined (as dicts)
-        mining_reward: Reward given to miners
-        difficulty: Number of leading zeros required in block hash
-        auto_mine: Whether to automatically mine when transactions arrive
-        _mining_lock: Thread-safe lock for concurrent mining (future-proofing)
-        _is_mining: Flag indicating if mining is in progress
+    Uses Block class for validation.
+    Stores blocks as dicts in database (Option B).
+    All mining is atomic (block + transactions saved together).
     '''
     
-    def __init__(self, difficulty=2, mining_reward=50, auto_mine=True):
-        '''
-        Initialize a new blockchain with a genesis block.
+    def __init__(self, difficulty=2, mining_reward=50, auto_mine=False, load_from_db=True):
+        """
+        Initialize blockchain, optionally loading from database.
         
         Args:
-            difficulty: Number of leading zeros required in hash (default: 2)
-            mining_reward: Coins awarded to miner (default: 50)
-            auto_mine: Whether to automatically mine transactions (default: True)
-        '''
+            difficulty: Proof-of-work difficulty (default: 2)
+            mining_reward: Mining reward amount (default: 50 CC)
+            auto_mine: Auto-mine on transaction (default: False)
+            load_from_db: Load existing chain from database (default: True)
+        
+        Raises:
+            RuntimeError: If database chain is corrupted
+        """
         self.chain = []
         self.pending_transactions = []
         self.mining_reward = mining_reward
         self.difficulty = difficulty
         self.auto_mine = auto_mine
+        self.lock = Lock()
         
-        #thread-safe mining mechanism
-        self._mining_lock = Lock()
-        self._is_mining = False
+        # ===== STEP 1: TRY TO LOAD FROM DATABASE =====
+        if load_from_db:
+            logger.info("📂 Attempting to load blockchain from database...")
+            stored_blocks = load_blocks_from_db()
+            
+            if stored_blocks:
+                self.chain = stored_blocks
+                logger.info(f"✅ Loaded {len(self.chain)} blocks from database")
+                
+                # ===== STEP 2: VERIFY CHAIN INTEGRITY =====
+                valid, error = self.is_chain_valid()
+                if not valid:
+                    logger.error(f"🚨 DATABASE CHAIN CORRUPTED: {error}")
+                    raise RuntimeError(f"Database chain validation failed: {error}")
+                
+                logger.info("✅ Chain integrity verified on startup")
+                return
         
-        #create the first block (genesis block)
+        # ===== STEP 3: NO DATABASE DATA: CREATE GENESIS BLOCK =====
+        logger.info("🆕 No database blocks found, creating genesis block...")
         self.create_genesis_block()
     
     
     def create_genesis_block(self):
-        '''
+        """
         Creates the first block in the blockchain (Block #0).
         
-        The genesis block has:
+        Genesis block:
         - Index: 0
-        - Previous hash: "0" (no predecessor)
-        - Empty transactions
-        - Current timestamp
-        '''
-        genesis_block = {
-            'index': 0,
-            'timestamp': time.time(),
-            'transactions': [],
-            'previous_hash': '0',
-            'nonce': 0,
-            'hash': ''
-        }
+        - Previous hash: "genesis" (special marker)
+        - Contains initial mining reward
+        - Saved to database immediately
         
-        #calculate hash for genesis block
-        genesis_block['hash'] = self._calculate_hash(
-            genesis_block['index'],
-            genesis_block['timestamp'],
-            genesis_block['transactions'],
-            genesis_block['previous_hash'],
-            genesis_block['nonce']
-        )
+        Raises:
+            RuntimeError: If genesis block creation fails
+        """
+        try:
+            genesis_block_obj = Block(
+                index=0,
+                timestamp=0,
+                transactions=({
+                    "from_address": None,
+                    "to_address": SYSTEM_MINER,
+                    "amount": self.mining_reward,
+                    "nonce": 0,
+                    "timestamp": 0,
+                    "signature": None,
+                    "public_key": None
+                },),
+                previous_hash="genesis"
+            )
+            
+            # Compute hash for genesis block
+            genesis_block_obj.hash = genesis_block_obj.compute_hash(0)
+            genesis_dict = genesis_block_obj.to_dict()
+            
+            # Add to in-memory chain
+            self.chain.append(genesis_dict)
+            
+            # ===== PERSIST TO DATABASE =====
+            success = save_block_with_transactions(genesis_dict)
+            
+            if success:
+                logger.info("✅ Genesis block created and persisted to database")
+            else:
+                logger.warning("⚠️  Genesis block created in-memory but failed to persist to database")
         
-        self.chain.append(genesis_block)
+        except Exception as e:
+            logger.error(f"❌ Failed to create genesis block: {e}")
+            raise RuntimeError(f"Genesis block creation failed: {e}")
     
     
     def get_latest_block(self):
-        '''
+        """
         Returns the most recent block in the chain.
         
         Returns:
             dict: The last block in the chain
-        '''
+        """
         return self.chain[-1]
     
     
     def add_transaction(self, transaction_dict):
-        '''
-        Adds a transaction to the pending transactions pool (mempool).
+        """
+        Adds a transaction to the pending transactions pool (mempool) with full validation.
         
-        If auto_mine is enabled, automatically mines pending transactions
-        after receiving a valid transaction.
-        
-        The transaction will be included in the next mined block.
-        
-        Args:
-            transaction_dict: Dictionary from Transaction.to_dict() with structure:
-                {
-                    "from_address": str or None (sender address),
-                    "to_address": str (recipient address),
-                    "amount": float (must be positive),
-                    "nonce": int (transaction counter),
-                    "timestamp": float (creation time),
-                    "signature": str (ECDSA signature),
-                    "public_key": str (sender's public key)
-                }
-        
-        Returns:
-            dict: Mined block if auto_mine triggered, or None if just queued
-        '''
-        #validation: check required fields exist
-        required_fields = ['from_address', 'to_address', 'amount', 'nonce', 'timestamp', 'signature', 'public_key']
-        for field in required_fields:
-            if field not in transaction_dict:
-                return None
-        
-        #transaction already validated by Transaction.is_valid()
-        #just add to pending pool
-        self.pending_transactions.append(transaction_dict)
-        
-        #auto-mining trigger
-        if self.auto_mine:
-            return self._trigger_auto_mine()
-        
-        return None
-    
-    
-    def _trigger_auto_mine(self):
-        '''
-        Internal method: Automatically mine pending transactions.
-        
-        Handles edge cases:
-        - Prevents mining if already mining (re-entrancy guard)
-        - Checks mempool isn't empty
-        - Uses SYSTEM_MINER for automatic block creation
-        
-        Returns:
-            dict: The newly mined block, or None if mining didn't occur
-        '''
-        #guard 1: check if already mining
-        #prevents recursive mining calls and concurrent mining
-        if self._is_mining:
-            #already mining, don't queue another mine
-            #transactions will be in next mine cycle
-            return None
-        
-        #guard 2: check if mempool is empty
-        #no point mining if there are no transactions
-        if not self.pending_transactions:
-            return None
-        
-        #set mining flag
-        self._is_mining = True
-        
-        try:
-            #mine the pending transactions with SYSTEM_MINER as miner
-            mined_block = self.mine_pending_transactions(SYSTEM_MINER)
-            return mined_block
-        
-        finally:
-            #always clear the mining flag (even if exception occurs)
-            self._is_mining = False
-    
-    
-    def calculate_block_hash(self, block):
-        '''
-        Calculate the hash for a block dictionary (public interface).
+        Security Checks:
+        1. ✅ Field validation (required fields present)
+        2. ✅ Mining reward special case (no validation needed)
+        3. ✅ Transaction signature validation (is_valid())
+        4. ✅ Balance checking (double-spending prevention)
+        5. ✅ Nonce sequence validation (replay attack prevention)
         
         Args:
-            block: Dictionary containing block data
+            transaction_dict: Dictionary from Transaction.to_dict()
         
         Returns:
-            str: 64-character hexadecimal SHA-256 hash
-        '''
-        return self._calculate_hash(
-            block['index'],
-            block['timestamp'],
-            block['transactions'],
-            block['previous_hash'],
-            block['nonce']
-        )
-    
-    
-    def mine_block(self, block):
-        '''
-        Performs proof-of-work mining to find a valid hash for the block.
-        
-        Args:
-            block: Block dictionary to mine
-        
-        Returns:
-            tuple: (nonce, hash) - The nonce and hash that satisfy difficulty
-        '''
-        #create difficulty target (e.g., difficulty=2 → "00")
-        target = '0' * self.difficulty
-        
-        #initialize nonce counter
-        nonce = 0
-        
-        #brute force search for valid hash
-        while True:
-            #calculate hash with current nonce
-            current_hash = self._calculate_hash(
-                block['index'],
-                block['timestamp'],
-                block['transactions'],
-                block['previous_hash'],
-                nonce
-            )
+            tuple: (success: bool, message: str)
+                - (True, "...") on success
+                - (False, error_reason) on failure
+        """
+        with self.lock:
+            # ===== CHECK 1: Field Validation =====
+            required_fields = ['from_address', 'to_address', 'amount', 'nonce', 'timestamp', 'signature', 'public_key']
+            for field in required_fields:
+                if field not in transaction_dict:
+                    return False, f"Missing required field: {field}"
             
-            #check if hash meets difficulty requirement
-            if current_hash.startswith(target):
-                return nonce, current_hash
+            # ===== CHECK 2: Mining Reward Special Case =====
+            # Mining rewards (from_address=None) bypass signature validation
+            if transaction_dict['from_address'] is None:
+                if transaction_dict['amount'] <= 0:
+                    return False, "Mining reward amount must be positive"
+                self.pending_transactions.append(transaction_dict)
+                
+                if self.auto_mine:
+                    self.mine_pending_transactions(SYSTEM_MINER)
+                
+                return True, "Mining reward added to mempool"
             
-            #hash doesn't meet requirement, try next nonce
-            nonce += 1
+            # ===== CHECK 3: Transaction Signature Validation =====
+            from app.blockchain.transaction import Transaction
+            
+            try:
+                tx_obj = Transaction(
+                    from_address=transaction_dict['from_address'],
+                    to_address=transaction_dict['to_address'],
+                    amount=transaction_dict['amount'],
+                    nonce=transaction_dict['nonce']
+                )
+                tx_obj.timestamp = transaction_dict['timestamp']
+                tx_obj.signature = transaction_dict['signature']
+                tx_obj.public_key = transaction_dict['public_key']
+                
+                if not tx_obj.is_valid():
+                    return False, "Transaction signature validation failed"
+            
+            except Exception as e:
+                return False, f"Transaction reconstruction failed: {str(e)}"
+            
+            # ===== CHECK 4: Balance Checking (Double-Spending Prevention) =====
+            sender_address = transaction_dict['from_address']
+            transaction_amount = transaction_dict['amount']
+            
+            current_balance = self._get_balance_up_to_pending(sender_address)
+            
+            if current_balance < transaction_amount:
+                return False, (
+                    f"Insufficient balance. "
+                    f"Balance: {current_balance} CC, "
+                    f"Attempting to send: {transaction_amount} CC"
+                )
+            
+            # ===== CHECK 5: Nonce Sequence Validation (Replay Attack Prevention) =====
+            # Count confirmed + pending transactions (mempool-aware)
+            confirmed_count = self.get_transaction_count(sender_address)
+            pending_count = sum(1 for tx in self.pending_transactions if tx['from_address'] == sender_address)
+            expected_nonce = confirmed_count + pending_count
+            
+            transaction_nonce = transaction_dict['nonce']
+            
+            if transaction_nonce != expected_nonce:
+                return False, (
+                    f"Invalid nonce. "
+                    f"Expected: {expected_nonce}, "
+                    f"Got: {transaction_nonce}"
+                )
+            
+            # ===== ALL CHECKS PASSED =====
+            self.pending_transactions.append(transaction_dict)
+            logger.debug(f"✅ Transaction added to mempool (pending: {len(self.pending_transactions)})")
+            
+            # Auto-mine if enabled
+            if self.auto_mine:
+                self.mine_pending_transactions(SYSTEM_MINER)
+            
+            return True, "Transaction added to mempool"
+    
+    
+    def _get_balance_up_to_pending(self, address):
+        """
+        Get balance including pending transactions.
+        
+        Uses Decimal for precise currency calculations.
+        """
+        balance = Decimal('0.0')
+        
+        # Add confirmed transactions
+        for block in self.chain:
+            for tx in block['transactions']:
+                if tx['to_address'] == address:
+                    balance += Decimal(str(tx['amount']))
+                
+                if tx['from_address'] == address:
+                    balance -= Decimal(str(tx['amount']))
+        
+        # Subtract pending transaction amounts
+        for pending_tx in self.pending_transactions:
+            if pending_tx['from_address'] == address:
+                balance -= Decimal(str(pending_tx['amount']))
+        
+        return balance
     
     
     def mine_pending_transactions(self, miner_address):
-        '''
+        """
         Mines all pending transactions into a new block and adds it to the chain.
+        
+        CRITICAL: Block + transactions are saved ATOMICALLY to database.
+        If any database operation fails → entire block is not added to chain.
+        
+        This ensures:
+        - Block and transactions always exist together
+        - No partial data in database
+        - Consistent ledger state
         
         Args:
             miner_address: Address to receive the mining reward
         
         Returns:
-            dict: The newly mined and added block
+            dict: The newly mined and added block (as dict), or None on failure
+        """
+        with self.lock:
+            # ===== STEP 1: CREATE MINING REWARD TRANSACTION =====
+            mining_reward_tx = {
+                "from_address": None,
+                "to_address": miner_address,
+                "amount": self.mining_reward,
+                "nonce": 0,
+                "timestamp": time(),
+                "signature": None,
+                "public_key": None
+            }
             
-        Raises:
-            ValueError: If no pending transactions exist
-        '''
-        #guard: check mempool not empty
-        if not self.pending_transactions:
-            raise ValueError("Cannot mine: no pending transactions")
-        
-        #create mining reward transaction (from_address=None for mining rewards)
-        mining_reward_tx = {
-            "from_address": None,
-            "to_address": miner_address,
-            "amount": self.mining_reward,
-            "nonce": 0,
-            "timestamp": time.time(),
-            "signature": None,
-            "public_key": None
-        }
-        
-        #bundle all pending transactions with reward
-        block_transactions = self.pending_transactions.copy()
-        block_transactions.append(mining_reward_tx)
-        
-        #build new block
-        latest_block = self.get_latest_block()
-        new_block = {
-            'index': latest_block['index'] + 1,
-            'timestamp': time.time(),
-            'transactions': block_transactions,
-            'previous_hash': latest_block['hash'],
-            'nonce': 0
-        }
-        
-        #perform proof-of-work mining
-        nonce, block_hash = self.mine_block(new_block)
-        
-        #update block with found nonce and hash
-        new_block['nonce'] = nonce
-        new_block['hash'] = block_hash
-        
-        #add mined block to chain
-        self.chain.append(new_block)
-        
-        #clear pending transactions
-        self.pending_transactions = []
-        
-        return new_block
-    
-    
-    def manual_mine(self, miner_address=None):
-        '''
-        Manually trigger mining of pending transactions.
-        
-        Useful when auto_mine is disabled, or for explicit control.
-        
-        Args:
-            miner_address: Address to receive mining reward.
-                          If None, uses SYSTEM_MINER.
-        
-        Returns:
-            dict: The newly mined block
+            # ===== STEP 2: BUNDLE TRANSACTIONS =====
+            block_transactions = tuple(self.pending_transactions)
+            block_transactions = block_transactions + (mining_reward_tx,)
             
-        Raises:
-            ValueError: If no pending transactions
-        '''
-        if miner_address is None:
-            miner_address = SYSTEM_MINER
-        
-        #re-entrancy check (same as auto-mine)
-        if self._is_mining:
-            raise RuntimeError("Mining already in progress")
-        
-        self._is_mining = True
-        try:
-            mined_block = self.mine_pending_transactions(miner_address)
-            return mined_block
-        finally:
-            self._is_mining = False
+            # ===== STEP 3: GET LATEST BLOCK =====
+            latest_block = self.get_latest_block()
+            
+            # ===== STEP 4: CREATE BLOCK OBJECT (VALIDATES STRUCTURE) =====
+            try:
+                new_block_obj = Block(
+                    index=latest_block['index'] + 1,
+                    timestamp=time(),
+                    transactions=block_transactions,
+                    previous_hash=latest_block['hash']
+                )
+            except (TypeError, ValueError) as e:
+                logger.error(f"❌ Block creation failed: {e}")
+                return None
+            
+            # ===== STEP 5: PERFORM PROOF-OF-WORK MINING =====
+            nonce = 0
+            target = '0' * self.difficulty
+            logger.info(f"⛏️  Mining block #{new_block_obj.index}...")
+            
+            while True:
+                current_hash = new_block_obj.compute_hash(nonce)
+                if current_hash.startswith(target):
+                    new_block_obj.hash = current_hash
+                    new_block_obj.nonce = nonce
+                    break
+                nonce += 1
+            
+            logger.info(f"✅ Mining complete: nonce={nonce}, hash={current_hash[:16]}...")
+            
+            # ===== STEP 6: CONVERT TO DICT =====
+            block_dict = new_block_obj.to_dict()
+            
+            # ===== STEP 7: ATOMIC DATABASE SAVE =====
+            success = save_block_with_transactions(block_dict)
+            
+            if not success:
+                logger.error(f"❌ Failed to persist block #{block_dict['index']} to database")
+                logger.warning("⚠️  Block was mined but NOT saved. Transaction rollback occurred.")
+                return None
+            
+            # ===== STEP 8: UPDATE IN-MEMORY CHAIN =====
+            self.chain.append(block_dict)
+            self.pending_transactions = []
+            
+            logger.info(f"✅ Block #{block_dict['index']} mined and persisted ({len(block_dict['transactions'])} transactions)")
+            return block_dict
     
     
     def is_chain_valid(self):
-        '''
-        Validates the entire blockchain for integrity and authenticity.
+        """
+        Validates the entire blockchain for integrity.
+        
+        Checks:
+        1. Block hash correctness (tamper detection)
+        2. Chain linkage (previous_hash consistency)
+        3. Proof-of-work compliance (difficulty target met)
+        4. Block structure (via Block.from_dict())
         
         Returns:
-            tuple: (is_valid, error_message)
-        '''
-        #difficulty target
+            tuple: (is_valid: bool, error_message: str or None)
+        """
         target = '0' * self.difficulty
         
-        #iterate through chain starting from block #1 (skip genesis)
         for i in range(1, len(self.chain)):
-            current_block = self.chain[i]
-            previous_block = self.chain[i - 1]
+            current_block_dict = self.chain[i]
+            previous_block_dict = self.chain[i - 1]
             
-            #check 1: hash correctness
-            recalculated_hash = self._calculate_hash(
-                current_block['index'],
-                current_block['timestamp'],
-                current_block['transactions'],
-                current_block['previous_hash'],
-                current_block['nonce']
-            )
+            # Try to reconstruct Block object (validates structure)
+            try:
+                current_block_obj = Block.from_dict(current_block_dict)
+            except Exception as e:
+                return False, f"Block #{i}: Invalid structure - {e}"
             
-            if current_block['hash'] != recalculated_hash:
-                return False, f"Block #{current_block['index']}: Hash mismatch (tampered data)"
+            # Check hash correctness
+            recalculated_hash = current_block_obj.compute_hash(current_block_obj.nonce)
             
-            #check 2: chain linkage
-            if current_block['previous_hash'] != previous_block['hash']:
-                return False, f"Block #{current_block['index']}: Chain linkage broken"
+            if current_block_dict['hash'] != recalculated_hash:
+                return False, f"Block #{current_block_dict['index']}: Hash mismatch (tampered data detected)"
             
-            #check 3: difficulty compliance
-            if not current_block['hash'].startswith(target):
-                return False, f"Block #{current_block['index']}: Insufficient proof-of-work"
+            # Check chain linkage
+            if current_block_dict['previous_hash'] != previous_block_dict['hash']:
+                return False, f"Block #{current_block_dict['index']}: Chain linkage broken"
+            
+            # Check difficulty compliance
+            if not current_block_dict['hash'].startswith(target):
+                return False, f"Block #{current_block_dict['index']}: Insufficient proof-of-work"
         
-        #all checks passed
         return True, None
     
     
     def get_balance(self, address):
-        '''
-        Calculates the current balance of an address.
+        """
+        Calculates the confirmed balance of an address (from mined blocks only).
+        
+        Does NOT include pending transactions.
+        Use _get_balance_up_to_pending() for mempool-aware balance.
         
         Args:
             address: The address to check balance for
         
         Returns:
-            float: Current balance
-        '''
-        balance = 0.0
+            float: Confirmed balance from mined blocks
+        """
+        balance = Decimal('0.0')
         
-        #scan all blocks in the blockchain
         for block in self.chain:
-            #examine each transaction in the block
             for tx in block['transactions']:
-                #incoming: address receives coins
                 if tx['to_address'] == address:
-                    balance += tx['amount']
+                    balance += Decimal(str(tx['amount']))
                 
-                #outgoing: address sends coins (mining rewards have from_address=None)
                 if tx['from_address'] == address:
-                    balance -= tx['amount']
+                    balance -= Decimal(str(tx['amount']))
         
-        return balance
+        return float(balance)  # Convert back to float for API responses
     
     
     def get_transaction_count(self, address):
-        '''
+        """
         Counts the number of transactions sent by an address (next nonce).
+        
+        This is the nonce for the NEXT transaction from this address.
+        
+        Example:
+        - Address sent 3 transactions (nonce 0, 1, 2)
+        - This returns 3 (next nonce should be 3)
         
         Args:
             address: The address to count transactions for
         
         Returns:
-            int: Number of transactions sent (nonce for next transaction)
-        '''
+            int: Number of confirmed transactions sent (next nonce)
+        """
         transaction_count = 0
         
-        #scan all blocks in the blockchain
         for block in self.chain:
-            #count transactions where this address is the sender
             for tx in block['transactions']:
                 if tx['from_address'] == address:
                     transaction_count += 1
         
         return transaction_count
-    
-    
-    def _calculate_hash(self, index, timestamp, transactions, previous_hash, nonce):
-        '''
-        Internal hash calculation (MUST be deterministic).
-        
-        Args:
-            index: Block number
-            timestamp: Block creation time
-            transactions: List of transaction dicts
-            previous_hash: Hash of parent block
-            nonce: Proof-of-work number
-        
-        Returns:
-            str: Hexadecimal SHA-256 hash
-        '''
-        #concatenate all block data in FIXED order
-        block_string = (
-            f"{index}"
-            f"{timestamp}"
-            f"{json.dumps(transactions, sort_keys=True)}"
-            f"{previous_hash}"
-            f"{nonce}"
-        )
-        
-        #convert to bytes and hash
-        block_bytes = block_string.encode('utf-8')
-        hash_object = hashlib.sha256(block_bytes)
-        
-        return hash_object.hexdigest()
+
+"""
+⚠️  MULTI-WORKER WARNING:
+
+If you run: uvicorn app.main:app --workers 4
+
+Each worker process gets its own blockchain instance!
+
+This means:
+
+❌ Worker 1 mines block #1
+❌ Worker 2 mines block #2 (doesn't see block #1)
+❌ Database has blocks from different chains
+
+SOLUTION:
+
+For production with multiple workers:
+
+1. Single blockchain instance (needs Redis/shared state)
+2. OR keep single worker (workers=1)
+3. OR refactor to stateless architecture
+
+For now: Keep workers=1 (default)
+
+Future: Use FastAPI + Redis for shared state
+
+Reference: See ARCHITECTURE.md for multi-worker design
+"""

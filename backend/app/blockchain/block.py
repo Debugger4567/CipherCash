@@ -1,3 +1,5 @@
+# (UPDATED - with Transaction dict support)
+
 '''
 Block class for blockchain implementation.
 
@@ -5,7 +7,7 @@ A block is an immutable container for transactions, cryptographically linked
 to the previous block via hash chain. Each block has six fields:
 - index: Position in the blockchain
 - timestamp: Unix timestamp of block creation
-- transactions: Tuple of Transaction objects (immutable)
+- transactions: Tuple of transaction dicts (immutable)
 - previous_hash: Hash of the preceding block
 - nonce: Proof-of-work counter (varies during mining)
 - hash: SHA-256 hash of this block (stored after mining)
@@ -16,7 +18,6 @@ across all nodes, enabling network consensus.
 
 import hashlib
 import json
-from transaction import Transaction
 
 
 class Block:
@@ -28,6 +29,7 @@ class Block:
     - Immutability enforced (transactions tuple cannot be modified)
     - Deterministic hashing (same data → same hash, always)
     - Pure functions (compute_hash has no side effects)
+    - Dict export (to_dict() for storage/API)
     '''
     
     def __init__(self, index, timestamp, transactions, previous_hash):
@@ -37,7 +39,7 @@ class Block:
         Args:
             index: Block position in blockchain (0 = genesis, must be >= 0)
             timestamp: Unix timestamp (seconds since epoch, must be >= 0)
-            transactions: Tuple of Transaction objects (must be non-empty)
+            transactions: Tuple of transaction dicts (must be non-empty)
             previous_hash: Hash of previous block as hex string (must be valid hex)
         
         Raises:
@@ -65,8 +67,8 @@ class Block:
             raise ValueError(f"timestamp must be non-negative, got {timestamp}")
         if len(transactions) == 0:
             raise ValueError("transactions tuple cannot be empty")
-        if not all(isinstance(tx, Transaction) for tx in transactions):
-            raise ValueError("transactions tuple must contain only Transaction objects")
+        if not all(isinstance(tx, dict) for tx in transactions):
+            raise ValueError("transactions tuple must contain only dict objects (transaction dicts)")
         if not self._is_valid_hex(previous_hash):
             raise ValueError(
                 f"previous_hash must be valid hex string, got '{previous_hash}' "
@@ -76,7 +78,7 @@ class Block:
         #store attributes (immutable after creation)
         self.index = index
         self.timestamp = timestamp
-        self.transactions = transactions
+        self.transactions = transactions  # tuple of dicts
         self.previous_hash = previous_hash
         
         #mining fields (modified during proof-of-work)
@@ -134,7 +136,7 @@ class Block:
         block_data = {
             "index": self.index,
             "timestamp": self.timestamp,
-            "transactions": self.transactions,
+            "transactions": self.transactions,  # tuple of transaction dicts
             "previous_hash": self.previous_hash,
             "nonce": nonce
         }
@@ -142,7 +144,7 @@ class Block:
         #critical: sort_keys=true ensures field ordering is always identical
         #this is essential for consensus: same data on all nodes = same json = same hash
         #separators=(',', ':') removes whitespace for compact representation
-        json_string = json.dumps(block_data, sort_keys=True, separators=(',', ':'))
+        json_string = json.dumps(block_data, sort_keys=True, separators=(',', ':'), default=str)
         
         #convert string to bytes using utf-8 (standard, deterministic encoding)
         block_bytes = json_string.encode('utf-8')
@@ -153,29 +155,86 @@ class Block:
         #return as hexadecimal string (64 character lowercase hex digest)
         return hash_object.hexdigest()
     
+    def to_dict(self):
+        '''
+        Convert Block object to dictionary for storage/API.
+        
+        Returns:
+            dict: Block as dictionary with structure:
+                {
+                    'index': int,
+                    'timestamp': float,
+                    'transactions': list of transaction dicts,
+                    'previous_hash': str,
+                    'nonce': int,
+                    'hash': str
+                }
+        '''
+        return {
+            'index': self.index,
+            'timestamp': self.timestamp,
+            'transactions': list(self.transactions),  # convert tuple to list for JSON
+            'previous_hash': self.previous_hash,
+            'nonce': self.nonce,
+            'hash': self.hash
+        }
+    
+    @staticmethod
+    def from_dict(data):
+        '''
+        Create Block object from dictionary.
+        
+        Args:
+            data: Dictionary with block fields
+        
+        Returns:
+            Block: Reconstructed block object
+        '''
+        block = Block(
+            index=data['index'],
+            timestamp=data['timestamp'],
+            transactions=tuple(data['transactions']),  # convert list back to tuple
+            previous_hash=data['previous_hash']
+        )
+        block.nonce = data.get('nonce', 0)
+        block.hash = data.get('hash', '')
+        return block
+    
     @staticmethod
     def _is_valid_hex(value):
         '''
-        Check if string is valid hex format or special blockchain values.
-        
+        Check if string is valid SHA-256 hex format or special blockchain values.
+    
         Accepts:
-        - Valid hex strings (even length, all chars in 0-9a-fA-F)
+        - Valid SHA-256 hashes (exactly 64 hex characters)
         - Special value "genesis" (for genesis block's previous_hash)
-        
+    
+        SHA-256 produces exactly 256 bits = 64 hex characters (4 bits per char).
+    
+        Examples of VALID:
+        - "0000a3f8c219d8e05f65c8b3f7a2e9d3c8b1a6f4e9c2d5a7b8c9d0e1f2a3b4c" (64 chars)
+        - "genesis" (special case)
+    
+        Examples of INVALID:
+        - "aa" (too short)
+        - "0000a3f8c219d8e05f65c8b3f7a2e9d3c8b1a6f4e9c2d5a7b8c9d0e1f2a3b4c00" (too long, 66 chars)
+        - "zzzz..." (invalid hex characters)
+    
         Args:
             value: String to validate
-        
+    
         Returns:
-            bool: True if valid hex or "genesis", False otherwise
+            bool: True if valid SHA-256 hex (64 chars) or "genesis", False otherwise
         '''
-        #accept special genesis block marker
+        # Accept special genesis block marker
         if value == "genesis":
             return True
-        
-        #validate hex format: even length and all valid hex characters
-        if len(value) % 2 != 0:
+    
+        # Enforce exactly 64 characters (SHA-256 hash length)
+        if len(value) != 64:
             return False
-        
+    
+        # Validate all characters are valid hex (0-9, a-f, A-F)
         try:
             int(value, 16)
             return True
