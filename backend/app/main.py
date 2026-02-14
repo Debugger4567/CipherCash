@@ -25,6 +25,9 @@ from app.database.block_repository import verify_database_integrity, get_blockch
 # Import blockchain
 from app.blockchain.blockchain import Blockchain
 
+# Import routes
+from app.routes import auth, wallet, transactions, blockchain as blockchain_routes, admin
+
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -49,6 +52,13 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# ===== REGISTER ROUTES =====
+app.include_router(auth.router)
+app.include_router(wallet.router)
+app.include_router(transactions.router)
+app.include_router(blockchain_routes.router)
+app.include_router(admin.router)
 
 # Global blockchain instance
 blockchain = None
