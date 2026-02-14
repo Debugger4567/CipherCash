@@ -40,7 +40,7 @@ class Blockchain:
     All mining is atomic (block + transactions saved together).
     '''
     
-    def __init__(self, difficulty=2, mining_reward=50, auto_mine=False, load_from_db=True):
+    def __init__(self, difficulty=2, mining_reward=50, auto_mine=False, load_from_db=True, admin_addresses=None):
         """
         Initialize blockchain, optionally loading from database.
         
@@ -49,6 +49,7 @@ class Blockchain:
             mining_reward: Mining reward amount (default: 50 CC)
             auto_mine: Auto-mine on transaction (default: False)
             load_from_db: Load existing chain from database (default: True)
+            admin_addresses: List of admin wallet addresses for minting (default: None)
         
         Raises:
             RuntimeError: If database chain is corrupted
@@ -58,6 +59,8 @@ class Blockchain:
         self.mining_reward = mining_reward
         self.difficulty = difficulty
         self.auto_mine = auto_mine
+        self.admin_addresses = admin_addresses or []
+        self.max_pending_transactions = 1000  # ===== MEMPOOL SIZE LIMIT =====
         self.lock = Lock()
         
         # ===== STEP 1: TRY TO LOAD FROM DATABASE =====
@@ -87,20 +90,40 @@ class Blockchain:
         """
         Creates the first block in the blockchain (Block #0).
         
-        Genesis block:
+        Genesis block distribution:
+        - If admin addresses configured: Each admin gets 1,000,000 CC
+        - If no admins: SYSTEM_MINER gets mining_reward CC
+        
+        Genesis block properties:
         - Index: 0
         - Previous hash: "genesis" (special marker)
-        - Contains initial mining reward
         - Saved to database immediately
         
         Raises:
             RuntimeError: If genesis block creation fails
         """
         try:
-            genesis_block_obj = Block(
-                index=0,
-                timestamp=0,
-                transactions=({
+            # ===== CREATE INITIAL TRANSACTION LIST =====
+            initial_txs = []
+            
+            # If admins are configured, distribute coins to them
+            if self.admin_addresses:
+                logger.info(f"💰 Distributing genesis coins to {len(self.admin_addresses)} admin(s)...")
+                for admin_address in self.admin_addresses:
+                    initial_txs.append({
+                        "from_address": None,
+                        "to_address": admin_address,
+                        "amount": 1000000,  # 1M coins each
+                        "nonce": 0,
+                        "timestamp": 0,
+                        "signature": None,
+                        "public_key": None
+                    })
+                    logger.info(f"  ✅ {admin_address}: 1,000,000 CC")
+            else:
+                # Fallback: give to SYSTEM_MINER if no admins
+                logger.info("💰 No admin addresses configured, giving genesis coins to SYSTEM_MINER")
+                initial_txs = [{
                     "from_address": None,
                     "to_address": SYSTEM_MINER,
                     "amount": self.mining_reward,
@@ -108,7 +131,13 @@ class Blockchain:
                     "timestamp": 0,
                     "signature": None,
                     "public_key": None
-                },),
+                }]
+            
+            # ===== CREATE GENESIS BLOCK =====
+            genesis_block_obj = Block(
+                index=0,
+                timestamp=0,
+                transactions=tuple(initial_txs),
                 previous_hash="genesis"
             )
             
@@ -147,32 +176,78 @@ class Blockchain:
         Adds a transaction to the pending transactions pool (mempool) with full validation.
         
         Security Checks:
+        0. ✅ Mempool size limit (prevents memory exhaustion)
         1. ✅ Field validation (required fields present)
-        2. ✅ Mining reward special case (no validation needed)
-        3. ✅ Transaction signature validation (is_valid())
-        4. ✅ Balance checking (double-spending prevention)
-        5. ✅ Nonce sequence validation (replay attack prevention)
+        2. ✅ Timestamp validation (within 5 minutes)
+        3. ✅ Mining reward special case (no validation needed)
+        4. ✅ Transaction signature validation (is_valid())
+        5. ✅ Balance checking (double-spending prevention)
+        6. ✅ Nonce sequence validation (replay attack prevention)
         
         Args:
             transaction_dict: Dictionary from Transaction.to_dict()
         
         Returns:
-            tuple: (success: bool, message: str)
+            tuple: (success: bool, message: str or dict)
                 - (True, "...") on success
-                - (False, error_reason) on failure
+                - (False, error_dict) on failure with detailed error info
         """
         with self.lock:
-            # ===== CHECK 1: Field Validation =====
+            # ===== CHECK 0: Mempool Size Limit (Prevents Memory Exhaustion) =====
+            if len(self.pending_transactions) >= self.max_pending_transactions:
+                return False, {
+                    "error": "mempool_full",
+                    "message": f"Mempool is full - maximum {self.max_pending_transactions} transactions",
+                    "pending_transactions": len(self.pending_transactions),
+                    "max_pending_transactions": self.max_pending_transactions
+                }
+            
+            # ===== CHECK 1: Field Validation ======
             required_fields = ['from_address', 'to_address', 'amount', 'nonce', 'timestamp', 'signature', 'public_key']
             for field in required_fields:
                 if field not in transaction_dict:
-                    return False, f"Missing required field: {field}"
+                    return False, {
+                        "error": "missing_field",
+                        "message": f"Missing required field: {field}",
+                        "field": field,
+                        "required_fields": required_fields
+                    }
             
-            # ===== CHECK 2: Mining Reward Special Case =====
+            # ===== CHECK 2: Timestamp Validation =====
+            # Reject transactions with timestamps too far in the past or future
+            tx_timestamp = transaction_dict.get('timestamp')
+            current_time = time()
+            time_difference = abs(current_time - tx_timestamp)
+            
+            if time_difference > 300:  # 5 minutes = 300 seconds
+                if tx_timestamp > current_time:
+                    return False, {
+                        "error": "timestamp_in_future",
+                        "message": f"Transaction timestamp is in the future",
+                        "timestamp_difference": time_difference,
+                        "max_allowed": 300,
+                        "transaction_time": tx_timestamp,
+                        "current_time": current_time
+                    }
+                else:
+                    return False, {
+                        "error": "timestamp_too_old",
+                        "message": f"Transaction timestamp is too old",
+                        "timestamp_difference": time_difference,
+                        "max_allowed": 300,
+                        "transaction_time": tx_timestamp,
+                        "current_time": current_time
+                    }
+            
+            # ===== CHECK 3: Mining Reward Special Case =====
             # Mining rewards (from_address=None) bypass signature validation
             if transaction_dict['from_address'] is None:
                 if transaction_dict['amount'] <= 0:
-                    return False, "Mining reward amount must be positive"
+                    return False, {
+                        "error": "invalid_mining_reward",
+                        "message": "Mining reward amount must be positive",
+                        "amount": transaction_dict['amount']
+                    }
                 self.pending_transactions.append(transaction_dict)
                 
                 if self.auto_mine:
@@ -180,7 +255,7 @@ class Blockchain:
                 
                 return True, "Mining reward added to mempool"
             
-            # ===== CHECK 3: Transaction Signature Validation =====
+            # ===== CHECK 4: Transaction Signature Validation =====
             from app.blockchain.transaction import Transaction
             
             try:
@@ -195,25 +270,37 @@ class Blockchain:
                 tx_obj.public_key = transaction_dict['public_key']
                 
                 if not tx_obj.is_valid():
-                    return False, "Transaction signature validation failed"
+                    return False, {
+                        "error": "invalid_signature",
+                        "message": "Transaction signature validation failed",
+                        "from_address": transaction_dict['from_address'],
+                        "public_key": transaction_dict['public_key'][:50] + "..." if len(transaction_dict['public_key']) > 50 else transaction_dict['public_key']
+                    }
             
             except Exception as e:
-                return False, f"Transaction reconstruction failed: {str(e)}"
+                return False, {
+                    "error": "transaction_reconstruction_failed",
+                    "message": f"Transaction reconstruction failed: {str(e)}",
+                    "exception": str(type(e).__name__)
+                }
             
-            # ===== CHECK 4: Balance Checking (Double-Spending Prevention) =====
+            # ===== CHECK 5: Balance Checking (Double-Spending Prevention) =====
             sender_address = transaction_dict['from_address']
             transaction_amount = transaction_dict['amount']
             
             current_balance = self._get_balance_up_to_pending(sender_address)
             
             if current_balance < transaction_amount:
-                return False, (
-                    f"Insufficient balance. "
-                    f"Balance: {current_balance} CC, "
-                    f"Attempting to send: {transaction_amount} CC"
-                )
+                return False, {
+                    "error": "insufficient_balance",
+                    "message": f"Insufficient balance for transaction",
+                    "available_balance": float(current_balance),
+                    "required_amount": float(transaction_amount),
+                    "shortfall": float(transaction_amount - current_balance),
+                    "address": sender_address
+                }
             
-            # ===== CHECK 5: Nonce Sequence Validation (Replay Attack Prevention) =====
+            # ===== CHECK 6: Nonce Sequence Validation (Replay Attack Prevention) =====
             # Count confirmed + pending transactions (mempool-aware)
             confirmed_count = self.get_transaction_count(sender_address)
             pending_count = sum(1 for tx in self.pending_transactions if tx['from_address'] == sender_address)
@@ -222,11 +309,15 @@ class Blockchain:
             transaction_nonce = transaction_dict['nonce']
             
             if transaction_nonce != expected_nonce:
-                return False, (
-                    f"Invalid nonce. "
-                    f"Expected: {expected_nonce}, "
-                    f"Got: {transaction_nonce}"
-                )
+                return False, {
+                    "error": "invalid_nonce",
+                    "message": f"Invalid nonce for transaction",
+                    "expected_nonce": expected_nonce,
+                    "received_nonce": transaction_nonce,
+                    "confirmed_transactions": confirmed_count,
+                    "pending_transactions": pending_count,
+                    "address": sender_address
+                }
             
             # ===== ALL CHECKS PASSED =====
             self.pending_transactions.append(transaction_dict)
@@ -439,6 +530,109 @@ class Blockchain:
                     transaction_count += 1
         
         return transaction_count
+    
+    
+    def request_faucet(self, user_address):
+        """
+        Give new users an initial amount of coins from the faucet.
+        
+        Faucet Rules:
+        - Only works if user has 0 balance (never received coins before)
+        - Distributes 100 CC per request
+        - Creates a mining reward transaction (from_address=None)
+        
+        Args:
+            user_address: Address requesting faucet coins
+        
+        Returns:
+            tuple: (success: bool, message: str)
+                - (True, "...") on success
+                - (False, error_reason) on failure
+        """
+        with self.lock:
+            # ===== CHECK 1: Verify address has no balance =====
+            current_balance = self.get_balance(user_address)
+            
+            if current_balance > 0:
+                return False, f"Address already has {current_balance} CC. Faucet only works for new addresses."
+            
+            # ===== CHECK 2: Create faucet transaction =====
+            faucet_tx = {
+                "from_address": None,  # Mining reward (no sender)
+                "to_address": user_address,
+                "amount": 100,  # 100 CC per faucet request
+                "nonce": 0,
+                "timestamp": time(),
+                "signature": None,
+                "public_key": None
+            }
+            
+            # ===== CHECK 3: Add to blockchain =====
+            success, msg = self.add_transaction(faucet_tx)
+            
+            if success:
+                logger.info(f"💰 Faucet: Granted 100 CC to {user_address}")
+            else:
+                logger.warning(f"⚠️  Faucet: Failed to grant coins to {user_address}: {msg}")
+            
+            return success, msg
+    
+    
+    def mint_coins(self, to_address, amount, admin_address):
+        """
+        Admin-only operation to mint new coins (create coins from nothing).
+        
+        Minting Rules:
+        - Only admins (configured in ADMIN1_ADDRESS, ADMIN2_ADDRESS) can mint
+        - Amount must be positive
+        - Creates a mining reward transaction (from_address=None)
+        - Minted coins are added to pending transactions
+        
+        Use Cases:
+        - Testing and development
+        - Special rewards or incentives
+        - Initial coin distribution to partners
+        
+        Args:
+            to_address: Recipient address for minted coins
+            amount: Amount of CC to mint (must be > 0)
+            admin_address: Admin address requesting mint (must be configured)
+        
+        Returns:
+            tuple: (success: bool, message: str)
+                - (True, "...") on success
+                - (False, error_reason) on failure
+        """
+        with self.lock:
+            # ===== CHECK 1: Authorization =====
+            if admin_address not in self.admin_addresses:
+                logger.warning(f"❌ Unauthorized mint attempt from {admin_address}")
+                return False, "Unauthorized - not an admin address"
+            
+            # ===== CHECK 2: Amount validation =====
+            if amount <= 0:
+                return False, "Amount must be positive (> 0)"
+            
+            # ===== CHECK 3: Create mint transaction =====
+            mint_tx = {
+                "from_address": None,  # Mining reward format (minting)
+                "to_address": to_address,
+                "amount": amount,
+                "nonce": 0,
+                "timestamp": time(),
+                "signature": None,
+                "public_key": None
+            }
+            
+            # ===== CHECK 4: Add to blockchain =====
+            success, msg = self.add_transaction(mint_tx)
+            
+            if success:
+                logger.info(f"🪙 Admin Mint: {admin_address} minted {amount} CC to {to_address}")
+            else:
+                logger.warning(f"❌ Admin Mint: Failed to mint coins - {msg}")
+            
+            return success, msg
 
 """
 ⚠️  MULTI-WORKER WARNING:

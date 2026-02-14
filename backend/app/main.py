@@ -5,12 +5,18 @@ Handles:
 - Application startup (initialize blockchain, database)
 - Application shutdown (cleanup, close connections)
 - API routes (health, blockchain, transactions)
+- Rate limiting (protection against spam)
 - Error handling
 """
 
 import logging
-from fastapi import FastAPI
+import os
+from time import time
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.util import get_remote_address
+from slowapi.errors import RateLimitExceeded
 
 # Import database functions
 from app.database.database import check_database, close_pool
@@ -29,6 +35,11 @@ app = FastAPI(
     description="Secure blockchain payment system",
     version="1.0.0"
 )
+
+# ===== SETUP RATE LIMITING =====
+limiter = Limiter(key_func=get_remote_address)
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # Add CORS middleware
 app.add_middleware(
@@ -81,13 +92,32 @@ async def startup_event():
     # ===== INITIALIZE BLOCKCHAIN =====
     logger.info("\n⛓️  Step 3: Initializing blockchain...")
     try:
+        # Load admin addresses from environment
+        admin_addresses = []
+        admin1 = os.getenv("ADMIN1_ADDRESS")
+        admin2 = os.getenv("ADMIN2_ADDRESS")
+        
+        if admin1:
+            admin_addresses.append(admin1)
+            logger.info(f"✅ Loaded ADMIN1_ADDRESS from environment")
+        
+        if admin2:
+            admin_addresses.append(admin2)
+            logger.info(f"✅ Loaded ADMIN2_ADDRESS from environment")
+        
+        if not admin_addresses:
+            logger.warning("⚠️  No admin addresses configured (ADMIN1_ADDRESS, ADMIN2_ADDRESS not set)")
+        
         blockchain = Blockchain(
             difficulty=2,
             mining_reward=50,
             auto_mine=False,
-            load_from_db=True  # Load from database
+            load_from_db=True,  # Load from database
+            admin_addresses=admin_addresses
         )
         logger.info(f"✅ Blockchain initialized with {len(blockchain.chain)} blocks")
+        if admin_addresses:
+            logger.info(f"✅ Admin addresses configured: {len(admin_addresses)} admin(s)")
     except Exception as e:
         logger.error(f"❌ Failed to initialize blockchain: {e}")
         raise
@@ -135,19 +165,51 @@ async def shutdown_event():
 @app.get("/health")
 async def health():
     """
-    Health check endpoint.
+    Enhanced health check endpoint.
+    
+    Returns comprehensive system status:
+    - Database connectivity
+    - Blockchain validity and chain length
+    - Pending transactions in mempool
+    - Overall system status (healthy/degraded/critical)
     
     Returns:
-        dict: Status and database info
+        dict: Detailed health status with database, blockchain, and system state
     """
-    is_connected, msg = check_database()
+    # ===== CHECK DATABASE =====
+    db_ok, db_msg = check_database()
+    
+    # ===== CHECK BLOCKCHAIN VALIDITY =====
+    if blockchain:
+        chain_ok, chain_msg = blockchain.is_chain_valid()
+        blocks = len(blockchain.chain)
+        pending = len(blockchain.pending_transactions)
+    else:
+        chain_ok = False
+        chain_msg = "Blockchain not initialized"
+        blocks = 0
+        pending = 0
+    
+    # ===== DETERMINE OVERALL STATUS =====
+    if db_ok and chain_ok:
+        overall_status = "healthy"
+    elif db_ok or chain_ok:
+        overall_status = "degraded"
+    else:
+        overall_status = "critical"
     
     return {
-        "status": "ok" if is_connected else "error",
-        "database": msg,
+        "status": overall_status,
+        "timestamp": time(),
+        "database": {
+            "connected": db_ok,
+            "message": db_msg
+        },
         "blockchain": {
-            "blocks": len(blockchain.chain) if blockchain else 0,
-            "pending_transactions": len(blockchain.pending_transactions) if blockchain else 0
+            "valid": chain_ok,
+            "blocks": blocks,
+            "pending_transactions": pending,
+            "message": chain_msg
         }
     }
 

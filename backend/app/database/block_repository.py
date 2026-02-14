@@ -8,6 +8,7 @@ Repository only stores what's provided.
 import json
 import logging
 import hashlib
+from time import time
 from app.database.database import execute_transaction, execute_query_dict, execute_query_scalar
 
 logger = logging.getLogger(__name__)
@@ -273,3 +274,116 @@ def _calculate_tx_hash_fallback(tx_dict):
     logger.warning("⚠️  Calculating tx_hash in repository (should be in Transaction class)")
     tx_json = json.dumps(tx_dict, sort_keys=True)
     return hashlib.sha256(tx_json.encode('utf-8')).hexdigest()
+
+
+# ===== BLOCKCHAIN BACKUP & EXPORT =====
+
+def export_blockchain_backup(backup_dir="./backups"):
+    """
+    Export entire blockchain as JSON for backup and recovery.
+    
+    Creates a timestamped JSON file containing:
+    - All blocks
+    - All transactions
+    - Export metadata (version, timestamp)
+    
+    Args:
+        backup_dir: Directory to save backup file (default: ./backups)
+    
+    Returns:
+        tuple: (success: bool, filename: str or error message)
+    """
+    try:
+        import os
+        
+        # ===== STEP 1: CREATE BACKUP DIRECTORY =====
+        if not os.path.exists(backup_dir):
+            os.makedirs(backup_dir)
+            logger.info(f"📁 Created backup directory: {backup_dir}")
+        
+        # ===== STEP 2: LOAD ALL BLOCKS =====
+        blocks = load_blocks_from_db()
+        
+        if blocks is None or len(blocks) == 0:
+            return False, "❌ No blocks found in database to backup"
+        
+        # ===== STEP 3: CREATE BACKUP STRUCTURE =====
+        backup_data = {
+            "version": "1.0",
+            "exported_at": time(),
+            "exported_at_iso": __import__('datetime').datetime.fromtimestamp(time()).isoformat(),
+            "total_blocks": len(blocks),
+            "total_transactions": sum(len(block.get('transactions', [])) for block in blocks),
+            "blocks": blocks
+        }
+        
+        # ===== STEP 4: WRITE TO FILE =====
+        timestamp = int(time())
+        filename = os.path.join(backup_dir, f"blockchain_backup_{timestamp}.json")
+        
+        with open(filename, 'w') as f:
+            json.dump(backup_data, f, indent=2)
+        
+        file_size = os.path.getsize(filename) / 1024 / 1024  # Size in MB
+        logger.info(f"✅ Blockchain backup created: {filename} ({file_size:.2f} MB)")
+        
+        return True, filename
+    
+    except Exception as e:
+        error_msg = f"❌ Failed to export blockchain backup: {e}"
+        logger.error(error_msg)
+        return False, error_msg
+
+
+def import_blockchain_backup(backup_file):
+    """
+    Import blockchain from a backup file (WARNING: This will overwrite existing data).
+    
+    ⚠️  This function is DANGEROUS - it will replace all blockchain data!
+    Only use for recovery or testing.
+    
+    Args:
+        backup_file: Path to backup JSON file
+    
+    Returns:
+        tuple: (success: bool, message: str)
+    """
+    try:
+        import os
+        
+        # ===== STEP 1: VERIFY FILE EXISTS =====
+        if not os.path.exists(backup_file):
+            return False, f"❌ Backup file not found: {backup_file}"
+        
+        # ===== STEP 2: LOAD BACKUP =====
+        with open(backup_file, 'r') as f:
+            backup_data = json.load(f)
+        
+        if 'blocks' not in backup_data:
+            return False, "❌ Invalid backup format: missing 'blocks' key"
+        
+        # ===== STEP 3: CLEAR EXISTING DATA (WARNING!) =====
+        logger.warning("⚠️  CLEARING all existing blockchain data...")
+        clear_blockchain_data()
+        
+        # ===== STEP 4: RESTORE BLOCKS =====
+        blocks = backup_data['blocks']
+        restored_count = 0
+        
+        for block in blocks:
+            success = save_block_with_transactions(block)
+            if success:
+                restored_count += 1
+        
+        logger.info(f"✅ Blockchain restored: {restored_count}/{len(blocks)} blocks")
+        return True, f"✅ Blockchain restored: {restored_count} blocks, {backup_data.get('total_transactions', 0)} transactions"
+    
+    except json.JSONDecodeError as e:
+        error_msg = f"❌ Invalid JSON in backup file: {e}"
+        logger.error(error_msg)
+        return False, error_msg
+    
+    except Exception as e:
+        error_msg = f"❌ Failed to import blockchain backup: {e}"
+        logger.error(error_msg)
+        return False, error_msg

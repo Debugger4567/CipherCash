@@ -12,9 +12,6 @@ Handles:
 import hashlib
 import json
 import base64
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding
-from cryptography.hazmat.backends import default_backend
 
 
 class Transaction:
@@ -52,47 +49,25 @@ class Transaction:
         self.tx_hash = None  # Will be calculated when converted to dict
     
     
-    def sign(self, private_key, password=None):
+    def sign(self, private_key_str, password=None):
         """
-        Sign the transaction with the sender's private key.
+        Sign the transaction with the sender's private key using ECDSA.
+        
+        Uses the wallet.py sign_transaction function for proper ECDSA signing
+        with SECP256K1 curve (same as Bitcoin).
         
         Args:
-            private_key: Sender's private key (PEM format)
+            private_key_str: Sender's private key (PEM format string)
             password: Password for encrypted private keys (optional)
         """
-        from cryptography.hazmat.primitives import serialization
+        from app.blockchain.wallet import sign_transaction
         
         try:
-            # Load private key
-            if isinstance(private_key, str):
-                if password:
-                    private_key = serialization.load_pem_private_key(
-                        private_key.encode(),
-                        password=password.encode(),
-                        backend=default_backend()
-                    )
-                else:
-                    private_key = serialization.load_pem_private_key(
-                        private_key.encode(),
-                        password=None,
-                        backend=default_backend()
-                    )
-            
             # Create transaction message (without signature)
             message = self._get_transaction_message()
             
-            # Sign the message
-            signature = private_key.sign(
-                message.encode(),
-                padding.PSS(
-                    mgf=padding.MGF1(hashes.SHA256()),
-                    salt_length=padding.PSS.MAX_LENGTH
-                ),
-                hashes.SHA256()
-            )
-            
-            # Store signature as base64
-            self.signature = base64.b64encode(signature).decode()
+            # Sign using wallet's ECDSA implementation
+            self.signature = sign_transaction(message, private_key_str, password=password)
         
         except Exception as e:
             raise ValueError(f"Failed to sign transaction: {e}")
@@ -100,7 +75,7 @@ class Transaction:
     
     def is_valid(self):
         """
-        Validate the transaction signature.
+        Validate the transaction signature using ECDSA (via wallet.py).
         
         Returns:
             bool: True if signature is valid, False otherwise
@@ -113,30 +88,13 @@ class Transaction:
             return False
         
         try:
-            from cryptography.hazmat.primitives import serialization
-            
-            # Load public key
-            public_key = serialization.load_pem_public_key(
-                self.public_key.encode(),
-                backend=default_backend()
-            )
+            from app.blockchain.wallet import verify_signature
             
             # Get transaction message (same as when signing)
             message = self._get_transaction_message()
             
-            # Verify signature
-            signature_bytes = base64.b64decode(self.signature)
-            public_key.verify(
-                signature_bytes,
-                message.encode(),
-                padding.PSS(
-                    mgf=padding.MGF1(hashes.SHA256()),
-                    salt_length=padding.PSS.MAX_LENGTH
-                ),
-                hashes.SHA256()
-            )
-            
-            return True
+            # Verify using wallet's ECDSA verification
+            return verify_signature(message, self.signature, self.public_key)
         
         except Exception:
             return False
