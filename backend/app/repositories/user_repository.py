@@ -29,38 +29,53 @@ def create_user(user: User) -> Optional[int]:
         int: User ID if successful, None if failed
     """
     try:
+        from app.database.database import get_connection
+        from psycopg2.extras import RealDictCursor
+        
         query = """
         INSERT INTO users (
-            email, username, password_hash, address, 
-            public_key, encrypted_private_key, created_at, is_active
+            email, username, password_hash, address,
+            public_key, encrypted_private_key, created_at, is_active,
+            last_login, failed_login_attempts, locked_until, is_admin, recovery_phrase_hash
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id
         """
-        
-        result = execute_query_dict(
-            query,
-            params=(
-                user.email,
-                user.username,
-                user.password_hash,
-                user.address,
-                user.public_key,
-                user.encrypted_private_key,
-                user.created_at,
-                user.is_active
-            )
+
+        params = (
+            user.email,
+            user.username,
+            user.password_hash,
+            user.address,
+            user.public_key,
+            user.encrypted_private_key,
+            user.created_at,
+            user.is_active,
+            user.last_login,
+            user.failed_login_attempts,
+            user.locked_until,
+            user.is_admin,
+            user.recovery_phrase_hash
         )
         
-        if result:
-            user_id = result[0]['id']
-            logger.info(f"✅ User created: {user.email} (ID: {user_id})")
-            return user_id
-        
-        return None
+        # Use direct connection to ensure proper transaction handling
+        with get_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(query, params)
+                result = cur.fetchone()
+                conn.commit()
+                
+                if result:
+                    user_id = result['id']
+                    logger.info(f"✅ User created: {user.email} (ID: {user_id})")
+                    return user_id
+                
+                return None
     
     except Exception as e:
         logger.error(f"❌ Failed to create user: {e}")
+        import traceback
+        traceback.print_exc()
         return None
 
 

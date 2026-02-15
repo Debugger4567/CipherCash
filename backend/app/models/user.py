@@ -28,6 +28,8 @@ class User:
     - last_login: Last login timestamp
     - failed_login_attempts: Failed login counter (security)
     - locked_until: Account lockout expiry (security)
+    - is_admin: Admin privileges flag
+    - recovery_phrase_hash: Bcrypt hash of recovery phrase (for verification)
     """
     
     def __init__(
@@ -43,7 +45,9 @@ class User:
         is_active: bool = True,
         last_login: Optional[datetime] = None,
         failed_login_attempts: int = 0,
-        locked_until: Optional[datetime] = None
+        locked_until: Optional[datetime] = None,
+        is_admin: bool = False,
+        recovery_phrase_hash: str = ""
     ):
         self.id = id
         self.email = email
@@ -57,6 +61,8 @@ class User:
         self.last_login = last_login
         self.failed_login_attempts = failed_login_attempts
         self.locked_until = locked_until
+        self.is_admin = is_admin
+        self.recovery_phrase_hash = recovery_phrase_hash
     
     def to_dict(self) -> dict:
         """
@@ -77,7 +83,9 @@ class User:
             "is_active": self.is_active,
             "last_login": self.last_login,
             "failed_login_attempts": self.failed_login_attempts,
-            "locked_until": self.locked_until
+            "locked_until": self.locked_until,
+            "is_admin": self.is_admin,
+            "recovery_phrase_hash": self.recovery_phrase_hash
         }
     
     @staticmethod
@@ -103,7 +111,9 @@ class User:
             is_active=data.get("is_active", True),
             last_login=data.get("last_login"),
             failed_login_attempts=data.get("failed_login_attempts", 0),
-            locked_until=data.get("locked_until")
+            locked_until=data.get("locked_until"),
+            is_admin=data.get("is_admin", False),
+            recovery_phrase_hash=data.get("recovery_phrase_hash", "")
         )
     
     def is_locked(self) -> bool:

@@ -2,9 +2,40 @@
 venv/
 __pycache__/
 *.pyc
+*.egg-info/
+dist/
+build/
 
-# Env
+# Environment & Secrets
 .env
+.env.local
+.env.*.local
 
-# OS
+# Admin & Sensitive Files
+admin_wallets.json
+ADMIN_ENV_UPDATE.txt
+ADMIN_SQL_UPDATE.sql
+*.key
+*.pem
+
+# Logs
+*.log
+ciphercash.log
+logs/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
 .DS_Store
+
+# Database
+*.db
+*.sqlite3
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/

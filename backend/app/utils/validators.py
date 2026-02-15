@@ -121,7 +121,7 @@ def validate_username(username: str) -> Tuple[bool, str]:
     
     Requirements:
     - 3-50 characters
-    - Only letters, numbers, underscores, hyphens
+    - Only letters, numbers, underscores, hyphens, and spaces
     - Must start with letter or number
     
     Args:
@@ -142,8 +142,8 @@ def validate_username(username: str) -> Tuple[bool, str]:
     if not re.match(r'^[a-zA-Z0-9]', username):
         return False, "Username must start with a letter or number"
     
-    if not re.match(r'^[a-zA-Z0-9_-]+$', username):
-        return False, "Username can only contain letters, numbers, underscores, and hyphens"
+    if not re.match(r'^[a-zA-Z0-9_\- ]+$', username):
+        return False, "Username can only contain letters, numbers, underscores, hyphens, and spaces"
     
     return True, "Username is valid"
 

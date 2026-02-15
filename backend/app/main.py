@@ -18,6 +18,13 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 
+# Import logging configuration
+from app.logging_config import setup_logging
+
+# Configure logging
+setup_logging()
+logger = logging.getLogger(__name__)
+
 # Import database functions
 from app.database.database import check_database, close_pool
 from app.database.block_repository import verify_database_integrity, get_blockchain_stats
@@ -28,15 +35,45 @@ from app.blockchain.blockchain import Blockchain
 # Import routes
 from app.routes import auth, wallet, transactions, blockchain as blockchain_routes, admin
 
-# Configure logging
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
-
 # Create FastAPI app
 app = FastAPI(
     title="CipherCash API",
-    description="Secure blockchain payment system",
-    version="1.0.0"
+    description="""
+    🪙 **CipherCash Blockchain Payment System**
+    
+    A secure, private blockchain for friends to send coins peer-to-peer.
+    
+    ## Features
+    - 👤 User registration with automatic wallet generation
+    - 🔐 JWT-based authentication
+    - 💰 Wallet management and coin transfers
+    - 📊 Transaction history and details
+    - ⛓️ Blockchain info and validation
+    - 🎁 Admin controls (minting, faucet distribution)
+    - ⚡ Automatic mining (closed blockchain, friends only)
+    
+    ## Authentication
+    All protected endpoints require a Bearer JWT token:
+    ```
+    Authorization: Bearer <your_jwt_token>
+    ```
+    
+    ## Getting Started
+    1. Register: `POST /auth/register`
+    2. Login: `POST /auth/login` (returns JWT token)
+    3. Get balance: `GET /wallet/balance` (requires auth)
+    4. Send coins: `POST /wallet/send` (requires auth)
+    
+    ## Architecture
+    - **Blockchain**: Closed network with auto-mining
+    - **Database**: Supabase PostgreSQL
+    - **Crypto**: ECDSA SECP256K1 (Bitcoin standard)
+    - **Addresses**: CC_ prefix with 40-char hex (e.g., CC_A1B2C3D4...)
+    """,
+    version="1.0.0",
+    docs_url="/docs",
+    redoc_url="/redoc",
+    openapi_url="/openapi.json"
 )
 
 # ===== SETUP RATE LIMITING =====
@@ -59,6 +96,22 @@ app.include_router(wallet.router)
 app.include_router(transactions.router)
 app.include_router(blockchain_routes.router)
 app.include_router(admin.router)
+
+# ===== DEBUG ENDPOINT (REMOVE IN PRODUCTION) =====
+@app.get("/debug/users")
+async def debug_get_users():
+    """Debug endpoint - remove in production!"""
+    from app.database.database import execute_query_dict
+    users = execute_query_dict("""
+        SELECT id, email, username, address, created_at 
+        FROM users 
+        ORDER BY id DESC 
+        LIMIT 10
+    """)
+    return {
+        "total_users": len(users),
+        "users": users
+    }
 
 # Global blockchain instance
 blockchain = None
@@ -180,11 +233,11 @@ async def health():
     Returns comprehensive system status:
     - Database connectivity
     - Blockchain validity and chain length
-    - Pending transactions in mempool
+    - Mempool status (size, capacity, health)
     - Overall system status (healthy/degraded/critical)
     
     Returns:
-        dict: Detailed health status with database, blockchain, and system state
+        dict: Detailed health status with database, blockchain, mempool, and system state
     """
     # ===== CHECK DATABASE =====
     db_ok, db_msg = check_database()
@@ -194,16 +247,29 @@ async def health():
         chain_ok, chain_msg = blockchain.is_chain_valid()
         blocks = len(blockchain.chain)
         pending = len(blockchain.pending_transactions)
+        max_pending = blockchain.max_pending_transactions
     else:
         chain_ok = False
         chain_msg = "Blockchain not initialized"
         blocks = 0
         pending = 0
+        max_pending = 0
+    
+    # ===== CHECK MEMPOOL HEALTH =====
+    mempool_health = "healthy"
+    if blockchain and max_pending > 0:
+        mempool_usage = pending / max_pending
+        if mempool_usage > 0.9:
+            mempool_health = "critical"
+            logger.warning(f"⚠️  Mempool critical: {pending}/{max_pending} transactions")
+        elif mempool_usage > 0.7:
+            mempool_health = "warning"
+            logger.warning(f"⚠️  Mempool warning: {pending}/{max_pending} transactions")
     
     # ===== DETERMINE OVERALL STATUS =====
-    if db_ok and chain_ok:
+    if db_ok and chain_ok and mempool_health != "critical":
         overall_status = "healthy"
-    elif db_ok or chain_ok:
+    elif (db_ok and chain_ok) or mempool_health == "warning":
         overall_status = "degraded"
     else:
         overall_status = "critical"
@@ -220,6 +286,12 @@ async def health():
             "blocks": blocks,
             "pending_transactions": pending,
             "message": chain_msg
+        },
+        "mempool": {
+            "health": mempool_health,
+            "size": pending,
+            "capacity": max_pending,
+            "usage_percent": round((pending / max_pending * 100) if max_pending > 0 else 0, 2)
         }
     }
 

@@ -196,17 +196,17 @@ def verify_signature(transaction_data, signature_str, public_key_str):
 def get_address_from_public_key(public_key_str):
     """
     Generate a short wallet address from public key.
-    This is what users see (like CC7A3F9B2E1D8C4A6F5E).
+    This is what users see (like CC_7A3F9B2E1D8C4A6F5E1B2C3D4E5F6789).
     
     Args:
         public_key_str: Public key as PEM string
         
     Returns:
-        str: Short wallet address with CC prefix
+        str: Short wallet address with CC_ prefix
         
     Example:
         address = get_address_from_public_key(public_key)
-        print(f"Your wallet: {address}")  # CC7A3F9B2E1D8C4A6F5E
+        print(f"Your wallet: {address}")  # CC_7A3F9B2E1D8C4A6F5E1B2C3D4E5F6789
     
     Note:
         This is a simplified version. Production blockchains like Bitcoin use:
@@ -219,11 +219,11 @@ def get_address_from_public_key(public_key_str):
     #hash the public key to create shorter representation
     hash_obj = hashlib.sha256(public_key_str.encode('utf-8'))
 
-    #take first 20 characters of hex hash
-    address = hash_obj.hexdigest()[:20].upper()
+    #take first 40 characters of hex hash for better uniqueness
+    address = hash_obj.hexdigest()[:40].upper()
 
-    #add CipherCash "CC" prefix
-    return f"CC{address}"
+    #add CipherCash "CC_" prefix (with underscore for consistency)
+    return f"CC_{address}"
 
 #example usage/testing
 

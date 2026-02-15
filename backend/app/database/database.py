@@ -28,6 +28,8 @@ logger = logging.getLogger(__name__)
 
 # Database configuration
 DATABASE_URL = os.getenv("DATABASE_URL")
+print("DATABASE_URL loaded:", DATABASE_URL)
+logger.info(f"DATABASE_URL loaded: {DATABASE_URL}")
 
 if not DATABASE_URL:
     logger.error("DATABASE_URL environment variable not set")

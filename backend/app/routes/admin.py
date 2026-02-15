@@ -27,11 +27,21 @@ logger = logging.getLogger(__name__)
 # ===== ADMIN CHECK HELPER =====
 
 def is_admin(user) -> bool:
-    """Check if user is admin."""
+    """
+    Check if user is admin.
+    Checks database flag first, then falls back to environment addresses.
+    """
+    # Check database flag first (primary method)
+    if user.is_admin:
+        return True
+    
+    # Fallback to environment variables (for legacy/manual admin setup)
     admin_addresses = [
         os.getenv("ADMIN1_ADDRESS"),
         os.getenv("ADMIN2_ADDRESS")
     ]
+    admin_addresses = [addr for addr in admin_addresses if addr]  # Filter out None values
+    
     return user.address in admin_addresses
 
 

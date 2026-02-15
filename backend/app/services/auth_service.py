@@ -2,7 +2,7 @@
 Authentication service - business logic for auth operations.
 
 Handles:
-- User registration (validation, wallet generation, password hashing)
+- User registration (validation, wallet generation, password hashing, recovery phrase)
 - User login (authentication, JWT token generation)
 - Password management
 - Account security (failed attempts, lockouts)
@@ -10,6 +10,7 @@ Handles:
 
 import logging
 import bcrypt
+import hashlib
 import os
 from typing import Tuple, Optional
 from datetime import datetime
@@ -18,6 +19,7 @@ from app.models.user import User
 from app.repositories import user_repository
 from app.utils.validators import validate_password, validate_username, validate_address, sanitize_input
 from app.utils.jwt_handler import create_access_token
+from app.utils.recovery_generator import generate_recovery_phrase
 from app.blockchain.wallet import generate_keypair, get_address_from_public_key
 
 logger = logging.getLogger(__name__)
@@ -102,7 +104,17 @@ def register_user(email: str, username: str, password: str) -> Tuple[bool, str, 
             logger.error(f"❌ Password hashing failed: {e}")
             return False, "Failed to secure password", None
         
-        # ===== STEP 9: CREATE USER =====
+        # ===== STEP 9: GENERATE RECOVERY PHRASE =====
+        try:
+            recovery_phrase = generate_recovery_phrase(word_count=12)
+            # Use SHA256 for recovery phrase hashing (bcrypt has 72-byte limit, phrases exceed this)
+            recovery_phrase_hash = hashlib.sha256(recovery_phrase.encode('utf-8')).hexdigest()
+            logger.info(f"✅ Recovery phrase generated for {username}")
+        except Exception as e:
+            logger.error(f"❌ Recovery phrase generation failed: {e}")
+            return False, "Failed to generate recovery phrase", None
+        
+        # ===== STEP 10: CREATE USER =====
         user = User(
             email=email,
             username=username,
@@ -111,7 +123,8 @@ def register_user(email: str, username: str, password: str) -> Tuple[bool, str, 
             public_key=public_key,
             encrypted_private_key=private_key,
             created_at=datetime.utcnow(),
-            is_active=True
+            is_active=True,
+            recovery_phrase_hash=recovery_phrase_hash
         )
         
         user_id = user_repository.create_user(user)
@@ -120,7 +133,7 @@ def register_user(email: str, username: str, password: str) -> Tuple[bool, str, 
             logger.error(f"❌ Failed to create user in database")
             return False, "Failed to create user account", None
         
-        # ===== STEP 10: GENERATE JWT TOKEN =====
+        # ===== STEP 11: GENERATE JWT TOKEN =====
         try:
             token = create_access_token(user_id, address, email)
         except Exception as e:
@@ -134,6 +147,7 @@ def register_user(email: str, username: str, password: str) -> Tuple[bool, str, 
             "username": username,
             "address": address,
             "token": token,
+            "recovery_phrase": recovery_phrase,  # ⚠️ SHOW THIS ONCE TO USER!
             "balance": 0.0  # New users start with 0 balance
         }
     
