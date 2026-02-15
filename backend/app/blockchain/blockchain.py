@@ -17,7 +17,7 @@ CRITICAL SECURITY:
 '''
 
 import logging
-from threading import Lock
+from threading import RLock
 from time import time
 from app.blockchain.block import Block
 from app.database.block_repository import save_block_with_transactions, load_blocks_from_db
@@ -61,7 +61,7 @@ class Blockchain:
         self.auto_mine = auto_mine
         self.admin_addresses = admin_addresses or []
         self.max_pending_transactions = 1000  # ===== MEMPOOL SIZE LIMIT =====
-        self.lock = Lock()
+        self.lock = RLock()
         
         # ===== STEP 1: TRY TO LOAD FROM DATABASE =====
         if load_from_db:
@@ -286,7 +286,7 @@ class Blockchain:
             
             # ===== CHECK 5: Balance Checking (Double-Spending Prevention) =====
             sender_address = transaction_dict['from_address']
-            transaction_amount = transaction_dict['amount']
+            transaction_amount = Decimal(str(transaction_dict['amount']))
             
             current_balance = self._get_balance_up_to_pending(sender_address)
             

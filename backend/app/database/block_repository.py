@@ -208,6 +208,28 @@ def get_wallet_transactions(address, limit=100):
         return []
 
 
+def reset_blockchain_data():
+    """
+    Delete all blockchain blocks and transactions.
+
+    Use for dev recovery when the chain is corrupted.
+    """
+    try:
+        queries = [
+            ("DELETE FROM transactions", ()),
+            ("DELETE FROM blocks", ())
+        ]
+        success = execute_transaction(queries)
+        if success:
+            logger.warning("⚠️  Blockchain data reset: all blocks and transactions deleted")
+            return True
+        logger.error("❌ Failed to reset blockchain data")
+        return False
+    except Exception as e:
+        logger.error(f"❌ Reset blockchain data failed: {e}")
+        return False
+
+
 def get_blockchain_stats():
     """
     Get statistics about the blockchain.

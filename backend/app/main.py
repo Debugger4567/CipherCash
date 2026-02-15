@@ -172,7 +172,7 @@ async def startup_event():
             logger.warning("⚠️  No admin addresses configured (ADMIN1_ADDRESS, ADMIN2_ADDRESS not set)")
         
         blockchain = Blockchain(
-            difficulty=2,
+            difficulty=1,
             mining_reward=50,
             auto_mine=True,  # Auto-mine enabled (closed blockchain)
             load_from_db=True,  # Load from database
@@ -183,7 +183,28 @@ async def startup_event():
             logger.info(f"✅ Admin addresses configured: {len(admin_addresses)} admin(s)")
     except Exception as e:
         logger.error(f"❌ Failed to initialize blockchain: {e}")
-        raise
+        reset_on_corruption = os.getenv("RESET_CHAIN_ON_CORRUPTION", "false").lower() == "true"
+        env_name = os.getenv("ENV", "prod").lower()
+        allow_reset = env_name in {"dev", "development", "local"}
+        if reset_on_corruption and allow_reset and "Database chain validation failed" in str(e):
+            from app.database.block_repository import reset_blockchain_data
+            logger.warning("⚠️  RESET_CHAIN_ON_CORRUPTION enabled (dev-only). Resetting blockchain data...")
+            if reset_blockchain_data():
+                blockchain = Blockchain(
+                    difficulty=1,
+                    mining_reward=50,
+                    auto_mine=True,
+                    load_from_db=True,
+                    admin_addresses=admin_addresses
+                )
+                logger.info(f"✅ Blockchain re-initialized with {len(blockchain.chain)} blocks")
+            else:
+                raise
+        elif reset_on_corruption and not allow_reset:
+            logger.error("❌ RESET_CHAIN_ON_CORRUPTION is disabled outside dev environments")
+            raise
+        else:
+            raise
     
     # ===== VERIFY CHAIN INTEGRITY =====
     logger.info("\n🔍 Step 4: Verifying chain integrity...")
