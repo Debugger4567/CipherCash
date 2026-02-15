@@ -121,7 +121,7 @@ async def startup_event():
         blockchain = Blockchain(
             difficulty=2,
             mining_reward=50,
-            auto_mine=False,
+            auto_mine=True,  # Auto-mine enabled (closed blockchain)
             load_from_db=True,  # Load from database
             admin_addresses=admin_addresses
         )

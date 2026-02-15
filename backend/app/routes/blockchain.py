@@ -7,13 +7,13 @@ Endpoints:
 - GET /blockchain/blocks - Recent blocks list
 - GET /blockchain/block/{index} - Specific block details
 - GET /blockchain/validate - Validate blockchain integrity
-- POST /blockchain/mine - Manually mine pending transactions
+
+Note: Mining is automated - no manual mining endpoints needed.
 """
 
-from fastapi import APIRouter, HTTPException, Depends, Request, Query
+from fastapi import APIRouter, HTTPException, Request, Query
 import logging
 
-from app.routes.auth import get_current_user
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
@@ -183,47 +183,4 @@ async def validate_blockchain(request: Request):
         "valid": is_valid,
         "message": message,
         "blocks_checked": len(blockchain.chain)
-    }
-
-
-# ===== MINE PENDING TRANSACTIONS =====
-
-@router.post("/mine")
-@limiter.limit("5/minute")
-async def mine_block(request: Request, current_user = Depends(get_current_user)):
-    """
-    Manually mine pending transactions (requires auth).
-    
-    - Mines all pending transactions into new block
-    - Adds mining reward to miner's address
-    - Saves block to database
-    
-    Rate limit: 5 per minute
-    """
-    from app.main import blockchain
-    
-    if len(blockchain.pending_transactions) == 0:
-        raise HTTPException(status_code=400, detail="No pending transactions to mine")
-    
-    logger.info(f"⛏️  Mining block requested by {current_user.username}")
-    
-    # Mine block with user's address as miner
-    new_block = blockchain.mine_pending_transactions(current_user.address)
-    
-    if not new_block:
-        raise HTTPException(status_code=500, detail="Mining failed")
-    
-    logger.info(f"✅ Block #{new_block['index']} mined by {current_user.username}")
-    
-    return {
-        "success": True,
-        "message": f"Block #{new_block['index']} mined successfully",
-        "block": {
-            "index": new_block['index'],
-            "hash": new_block['hash'],
-            "nonce": new_block['nonce'],
-            "transactions": len(new_block['transactions']),
-            "miner": current_user.address,
-            "reward": blockchain.mining_reward
-        }
     }
