@@ -3,7 +3,7 @@
  * IMAX-level hyperspace transition
  */
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { useSound } from '../../hooks/useSound';
 
@@ -11,6 +11,8 @@ const HyperspaceJump = ({ onComplete, duration = 2500 }) => {
   const canvasRef = useRef(null);
   const sound = useSound();
   const animationRef = useRef(null);
+  const [fps, setFps] = useState(60);
+  const fpsRef = useRef({ frameCount: 0, lastUpdate: performance.now() });
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -50,6 +52,14 @@ const HyperspaceJump = ({ onComplete, duration = 2500 }) => {
       const elapsed = now - startTime;
       const delta = Math.min(32, now - lastTime);
       lastTime = now;
+
+      // FPS calculation
+      fpsRef.current.frameCount++;
+      if (now - fpsRef.current.lastUpdate > 1000) {
+        setFps(fpsRef.current.frameCount);
+        fpsRef.current.frameCount = 0;
+        fpsRef.current.lastUpdate = now;
+      }
 
       ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -125,6 +135,12 @@ const HyperspaceJump = ({ onComplete, duration = 2500 }) => {
         animate={{ opacity: 1 }}
         transition={{ duration: 0.5 }}
       />
+
+      {import.meta.env.DEV && (
+        <div className="fixed top-4 left-4 z-[52] text-cc-silver-500 text-xs font-mono bg-cc-black/70 px-2 py-1 rounded">
+          {fps} FPS
+        </div>
+      )}
     </>
   );
 };

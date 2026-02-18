@@ -39,21 +39,13 @@ const TerminalBoot = ({
   const username = isShortVersion ? getStoredUsername() : 'UNKNOWN';
   const displayUsername = username || 'Traveler';
 
-  const bootSequence = isShortVersion
-    ? [
-        { text: '> Syncing chain headers...', delay: 320 },
-        { text: '> Verifying proof-of-work...', delay: 360 },
-        { text: '> Loading wallet state...', delay: 340 },
-      { text: `> Identity: ${displayUsername}`, delay: 300 },
-        { text: '> Status: AUTHORIZED', delay: 400 },
-      ]
-    : [
-        { text: '> Breaking encryption...', delay: 300 },
-        { text: '> Accessing mainframe...', delay: 400 },
-        { text: '> Bypassing security...', delay: 350 },
-        { text: '> Identity: UNKNOWN', delay: 300 },
-        { text: '> Status: AUTHORIZED', delay: 400 },
-      ];
+  const bootSequence = [
+    { text: '> Syncing chain headers...', delay: 320 },
+    { text: '> Verifying proof-of-work...', delay: 360 },
+    { text: '> Loading wallet state...', delay: 340 },
+    { text: `> Identity: ${displayUsername}`, delay: 300 },
+    { text: '> Status: AUTHORIZED', delay: 400 },
+  ];
 
   useEffect(() => {
     if (!started) return undefined;
@@ -216,20 +208,15 @@ const TerminalBoot = ({
         <AnimatePresence>
           {showGreeting && (
             <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
+              initial={{ opacity: 0, x: -10 }}
+              animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0 }}
-              transition={{ duration: 0.6 }}
-              className="text-center mb-4"
+              transition={{ duration: 0.3 }}
+              className="text-sm tracking-wide mt-2"
             >
-              <motion.h1
-                className="text-5xl font-bold text-white mb-2"
-                initial={{ filter: 'blur(10px)' }}
-                animate={{ filter: 'blur(0px)' }}
-                transition={{ duration: 0.8 }}
-              >
-                {isShortVersion ? 'Welcome Back' : 'Greetings, Traveler'}
-              </motion.h1>
+              <span className="text-cc-silver-300">
+                {isShortVersion ? '> Protocol: RECONNECTED ✓' : '> Protocol: INITIALIZED ✓'}
+              </span>
             </motion.div>
           )}
         </AnimatePresence>
@@ -237,17 +224,15 @@ const TerminalBoot = ({
         <AnimatePresence>
           {showTagline && (
             <motion.div
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
+              initial={{ opacity: 0, x: -10 }}
+              animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0 }}
-              transition={{ duration: 0.6 }}
-              className="text-center"
+              transition={{ duration: 0.3 }}
+              className="text-xs tracking-wide text-cc-silver-500 mt-1"
             >
-              <p className="text-xl text-cc-silver-400">
-                {isShortVersion
-                  ? 'Accessing CipherCash Protocol'
-                  : "You've Found CipherCash"}
-              </p>
+              {isShortVersion
+                ? '> Ready for operations.'
+                : '> All systems go.'}
             </motion.div>
           )}
         </AnimatePresence>
