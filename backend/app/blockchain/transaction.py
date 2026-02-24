@@ -12,6 +12,7 @@ Handles:
 import hashlib
 import json
 import base64
+import time
 
 
 class Transaction:
@@ -29,23 +30,25 @@ class Transaction:
         tx_hash: SHA-256 hash of transaction (calculated automatically)
     """
     
-    def __init__(self, from_address, to_address, amount, nonce):
+    def __init__(self, from_address, to_address, amount, timestamp=None, nonce=0, transaction_type='regular'):
         """
         Create a new transaction.
         
         Args:
-            from_address: Sender address
+            from_address: Sender address (None for mining rewards)
             to_address: Recipient address
             amount: Amount to send
             nonce: Transaction sequence number
+            transaction_type: "normal" or "mining_reward" (default: "normal")
         """
         self.from_address = from_address
         self.to_address = to_address
         self.amount = amount
         self.nonce = nonce
-        self.timestamp = None
+        self.timestamp = timestamp if timestamp is not None else time.time()  # Current time in seconds
         self.signature = None
         self.public_key = None
+        self.transaction_type = transaction_type
         self.tx_hash = None  # Will be calculated when converted to dict
     
     
@@ -130,9 +133,9 @@ class Transaction:
         Returns:
             str: SHA-256 hash (hex)
         """
-        tx_json = json.dumps(self.to_dict(), sort_keys=True)
-        return hashlib.sha256(tx_json.encode('utf-8')).hexdigest()
-    
+        transaction_string = json.dumps(self.to_dict(), sort_keys=True, default=str)
+        return hashlib.sha256(transaction_string.encode()).hexdigest()
+
     
     def to_dict(self):
         """
@@ -153,7 +156,8 @@ class Transaction:
                 "nonce": self.nonce,
                 "timestamp": self.timestamp,
                 "signature": self.signature,
-                "public_key": self.public_key
+                "public_key": self.public_key,
+                "transaction_type": self.transaction_type
             }
             temp_json = json.dumps(temp_dict, sort_keys=True)
             self.tx_hash = hashlib.sha256(temp_json.encode('utf-8')).hexdigest()
@@ -166,6 +170,7 @@ class Transaction:
             "timestamp": self.timestamp,
             "signature": self.signature,
             "public_key": self.public_key,
+            "transaction_type": self.transaction_type,
             "tx_hash": self.tx_hash  # ✅ NOW INCLUDED IN DICT
         }
     
@@ -185,7 +190,8 @@ class Transaction:
             from_address=tx_dict['from_address'],
             to_address=tx_dict['to_address'],
             amount=tx_dict['amount'],
-            nonce=tx_dict['nonce']
+            nonce=tx_dict['nonce'],
+            transaction_type=tx_dict.get('transaction_type', 'normal')
         )
         tx.timestamp = tx_dict.get('timestamp')
         tx.signature = tx_dict.get('signature')

@@ -29,6 +29,24 @@ MAX_FAILED_LOGINS = int(os.getenv("MAX_FAILED_LOGINS", "5"))
 LOCKOUT_DURATION_MINUTES = int(os.getenv("LOCKOUT_DURATION_MINUTES", "15"))
 
 
+def _hash_email_for_logging(email: str) -> str:
+    """
+    Hash email for logging purposes (privacy-preserving identifier).
+    
+    Args:
+        email: User email
+    
+    Returns:
+        str: First 12 characters of SHA256 hash
+    """
+    try:
+        email_lower = email.strip().lower()
+        hash_digest = hashlib.sha256(email_lower.encode()).hexdigest()
+        return hash_digest[:12]
+    except Exception:
+        return "unknown"
+
+
 def register_user(email: str, username: str, password: str) -> Tuple[bool, str, Optional[dict]]:
     """
     Register a new user with wallet generation.
@@ -180,22 +198,23 @@ def login_user(email: str, password: str) -> Tuple[bool, str, Optional[dict]]:
     try:
         # ===== STEP 1: SANITIZE INPUT =====
         email = sanitize_input(email.lower(), max_length=255)
+        email_hash = _hash_email_for_logging(email)
         
         # ===== STEP 2: FIND USER =====
         user = user_repository.get_user_by_email(email)
         
         if not user:
-            logger.warning(f"⚠️  Login attempt for non-existent email: {email}")
+            logger.warning(f"⚠️  Login attempt for non-existent email: {email_hash}")
             return False, "Invalid email or password", None
         
         # ===== STEP 3: CHECK ACCOUNT STATUS =====
         if not user.is_active:
-            logger.warning(f"⚠️  Login attempt for disabled account: {email}")
+            logger.warning(f"⚠️  Login attempt for disabled account: {email_hash}")
             return False, "Account is disabled", None
         
         # ===== STEP 4: CHECK ACCOUNT LOCKOUT =====
         if user.is_locked():
-            logger.warning(f"🔒 Login attempt for locked account: {email}")
+            logger.warning(f"🔒 Login attempt for locked account: {email_hash}")
             return False, f"Account is locked due to too many failed attempts. Try again later.", None
         
         # ===== STEP 5: VERIFY PASSWORD =====
@@ -207,7 +226,7 @@ def login_user(email: str, password: str) -> Tuple[bool, str, Optional[dict]]:
         
         # ===== STEP 6: HANDLE FAILED LOGIN =====
         if not password_valid:
-            logger.warning(f"⚠️  Failed login attempt for {email}")
+            logger.warning(f"⚠️  Failed login attempt for {email_hash}")
             
             # Increment failed attempts
             user_repository.increment_failed_login_attempts(user.id)
@@ -215,7 +234,7 @@ def login_user(email: str, password: str) -> Tuple[bool, str, Optional[dict]]:
             # Check if should lock account
             if user.failed_login_attempts + 1 >= MAX_FAILED_LOGINS:
                 user_repository.lock_account(user.id, LOCKOUT_DURATION_MINUTES)
-                logger.warning(f"🔒 Account locked due to {MAX_FAILED_LOGINS} failed attempts: {email}")
+                logger.warning(f"🔒 Account locked due to {MAX_FAILED_LOGINS} failed attempts: {email_hash}")
                 return False, f"Too many failed attempts. Account locked for {LOCKOUT_DURATION_MINUTES} minutes.", None
             
             remaining = MAX_FAILED_LOGINS - (user.failed_login_attempts + 1)

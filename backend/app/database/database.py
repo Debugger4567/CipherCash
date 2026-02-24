@@ -28,12 +28,11 @@ logger = logging.getLogger(__name__)
 
 # Database configuration
 DATABASE_URL = os.getenv("DATABASE_URL")
-print("DATABASE_URL loaded:", DATABASE_URL)
-logger.info(f"DATABASE_URL loaded: {DATABASE_URL}")
-
+# Do not log DATABASE_URL as it contains credentials
 if not DATABASE_URL:
     logger.error("DATABASE_URL environment variable not set")
     raise RuntimeError("DATABASE_URL not configured")
+logger.info("DATABASE_URL configured")
 
 # Connection pool (reuse connections, much faster)
 try:

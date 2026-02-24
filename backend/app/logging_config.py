@@ -35,6 +35,9 @@ def setup_logging(log_level=logging.INFO, log_file='ciphercash.log'):
     root_logger = logging.getLogger()
     root_logger.setLevel(log_level)
     
+    # Clear existing handlers to prevent accumulation
+    root_logger.handlers.clear()
+    
     # Console handler (stdout)
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setLevel(log_level)

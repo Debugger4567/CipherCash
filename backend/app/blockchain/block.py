@@ -18,6 +18,7 @@ across all nodes, enabling network consensus.
 
 import hashlib
 import json
+import copy
 
 
 class Block:
@@ -51,8 +52,8 @@ class Block:
             self.hash: Block hash (initialized = "")
         '''
         #type validation
-        if not isinstance(index, int):
-            raise TypeError(f"index must be int, got {type(index).__name__}")
+        if not isinstance(index, int) or isinstance(index, bool):
+            raise TypeError(f"index must be int (not bool), got {type(index).__name__}")
         if not isinstance(timestamp, (int, float)):
             raise TypeError(f"timestamp must be int or float, got {type(timestamp).__name__}")
         if not isinstance(transactions, tuple):
@@ -78,7 +79,8 @@ class Block:
         #store attributes (immutable after creation)
         self.index = index
         self.timestamp = timestamp
-        self.transactions = transactions  # tuple of dicts
+        # Deep copy transactions to prevent external mutations
+        self.transactions = tuple(copy.deepcopy(tx) for tx in transactions)
         self.previous_hash = previous_hash
         
         #mining fields (modified during proof-of-work)
@@ -117,7 +119,7 @@ class Block:
         
         Returns:
             str: Hexadecimal SHA-256 hash (64 lowercase hex characters)
-                 Example: "a3f8c219d8e05f65c8b3f7a2e9d3c8b1a6f4e9c2d5a7b8c9d0e1f2a3b4c5d6e"
+                 Example: "a3f8c219d8e05f65c8b3f7a2e9d3c8b1a6f4e9c2d5a7b8c9d0e1f2a3b4c5d6e7"
         
         Raises:
             TypeError: If nonce is not an integer
@@ -130,6 +132,8 @@ class Block:
         '''
         if not isinstance(nonce, int):
             raise TypeError(f"nonce must be int, got {type(nonce).__name__}")
+        if nonce < 0:
+            raise ValueError(f"nonce must be >= 0, got {nonce}")
         
         #construct the exact data to hash
         #critical: excludes self.hash (stored hash) to avoid circular dependency
@@ -144,7 +148,7 @@ class Block:
         #critical: sort_keys=true ensures field ordering is always identical
         #this is essential for consensus: same data on all nodes = same json = same hash
         #separators=(',', ':') removes whitespace for compact representation
-        json_string = json.dumps(block_data, sort_keys=True, separators=(',', ':'), default=str)
+        json_string = json.dumps(block_data, sort_keys=True, separators=(',', ':'))
         
         #convert string to bytes using utf-8 (standard, deterministic encoding)
         block_bytes = json_string.encode('utf-8')

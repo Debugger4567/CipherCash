@@ -12,7 +12,7 @@ Handles:
 import logging
 import os
 from time import time
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
@@ -77,14 +77,17 @@ app = FastAPI(
 )
 
 # ===== SETUP RATE LIMITING =====
-limiter = Limiter(key_func=get_remote_address)
-app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+# TEMPORARILY DISABLED FOR DEVELOPMENT
+# limiter = Limiter(key_func=get_remote_address)
+# app.state.limiter = limiter
+# app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # Add CORS middleware
+# Use explicit trusted origins instead of wildcard with credentials
+trusted_origins = os.getenv("ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:5174").split(",")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=trusted_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -101,9 +104,14 @@ app.include_router(admin.router)
 @app.get("/debug/users")
 async def debug_get_users():
     """Debug endpoint - remove in production!"""
+    # Only allow in development mode
+    if os.getenv("ENV") != "development":
+        raise HTTPException(status_code=403, detail="Not available")
+    
     from app.database.database import execute_query_dict
+    # Exclude PII - only return non-sensitive fields
     users = execute_query_dict("""
-        SELECT id, email, username, address, created_at 
+        SELECT id, username, created_at 
         FROM users 
         ORDER BY id DESC 
         LIMIT 10
@@ -364,16 +372,19 @@ async def blockchain_info():
 
 
 # ===== ERROR HANDLERS =====
-
 @app.exception_handler(Exception)
 async def global_exception_handler(request, exc):
-    """Handle unexpected errors"""
-    logger.error(f"❌ Unexpected error: {exc}")
-    return {
-        "error": "Internal server error",
-        "detail": str(exc)
-    }
-
+    """Handle unexpected errors - return 500 with generic message"""
+    from fastapi.responses import JSONResponse
+    
+    # Log full exception server-side for debugging
+    logger.exception(f"❌ Unexpected error: {exc}")
+    
+    # Return generic message to client without exposing details
+    return JSONResponse(
+        status_code=500,
+        content={"error": "Internal server error"}
+    )
 
 if __name__ == "__main__":
     import uvicorn

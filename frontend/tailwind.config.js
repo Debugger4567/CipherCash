@@ -136,6 +136,14 @@ export default {
 					'20%, 40%, 60%, 80%': {
 						transform: 'translateX(4px)'
 					}
+  			},
+  			shimmer: {
+  				'0%': {
+  					backgroundPosition: '0% 0'
+  				},
+  				'100%': {
+  					backgroundPosition: '200% 0'
+  				}
   			}
   		},
   		borderRadius: {

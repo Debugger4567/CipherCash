@@ -10,6 +10,7 @@ Endpoints:
 from fastapi import APIRouter, HTTPException, Depends, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 import logging
+import hashlib
 
 from app.models.schemas import RegisterRequest, LoginRequest, TokenResponse, UserResponse
 from app.services import auth_service
@@ -22,6 +23,16 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 security = HTTPBearer()
 limiter = Limiter(key_func=get_remote_address)
 logger = logging.getLogger(__name__)
+
+
+def _hash_email_for_logging(email: str) -> str:
+    """Hash email for logging purposes (privacy-preserving identifier)."""
+    try:
+        email_lower = email.strip().lower()
+        hash_digest = hashlib.sha256(email_lower.encode()).hexdigest()
+        return hash_digest[:12]
+    except Exception:
+        return "unknown"
 
 
 # ===== DEPENDENCY: GET CURRENT USER =====
@@ -53,7 +64,7 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
 # ===== REGISTER ENDPOINT =====
 
 @router.post("/register", response_model=TokenResponse)
-@limiter.limit("5/hour")
+# @limiter.limit("5/hour")  # DISABLED FOR DEVELOPMENT
 async def register(request: Request, data: RegisterRequest):
     """
     Register new user account.
@@ -66,7 +77,8 @@ async def register(request: Request, data: RegisterRequest):
     
     Rate limit: 5 per hour per IP
     """
-    logger.info(f"📝 Registration attempt: {data.email}")
+    email_hash = _hash_email_for_logging(data.email)
+    logger.info(f"📝 Registration attempt: {email_hash}")
     
     success, message, result = auth_service.register_user(
         email=data.email,
@@ -93,7 +105,7 @@ async def register(request: Request, data: RegisterRequest):
 # ===== LOGIN ENDPOINT =====
 
 @router.post("/login", response_model=TokenResponse)
-@limiter.limit("10/minute")
+# @limiter.limit("10/minute")  # DISABLED FOR DEVELOPMENT
 async def login(request: Request, data: LoginRequest):
     """
     Login existing user.

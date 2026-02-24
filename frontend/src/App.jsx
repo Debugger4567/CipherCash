@@ -5,6 +5,7 @@ import IntroSequence from './components/intro/IntroSequence';
 import HyperspaceTest from './components/intro/HyperspaceTest';
 import SoundTest from './components/SoundTest';
 import Auth from './pages/Auth';
+import Dashboard from './pages/Dashboard';
 
 const LandingPage = () => (
   <div className="min-h-screen bg-cc-charcoal flex items-center justify-center">
@@ -22,44 +23,26 @@ const LandingPage = () => (
   </div>
 );
 
-const Dashboard = () => {
-  const [showHyperspace, setShowHyperspace] = useState(true);
-
-  const handleHyperspaceComplete = () => {
-    setShowHyperspace(false);
-  };
-
-  if (showHyperspace) {
-    return <HyperspaceTest onComplete={handleHyperspaceComplete} />;
-  }
-
-  return (
-    <div className="min-h-screen bg-cc-charcoal flex items-center justify-center">
-      <div className="text-center text-white">
-        <h2 className="text-4xl mb-4">Dashboard</h2>
-        <p className="text-cc-silver-400">Dashboard coming soon...</p>
-      </div>
-    </div>
-  );
-};
-
 function App() {
   const [introComplete, setIntroComplete] = useState(false);
   const location = useLocation();
-  const isLoggedIn = useMemo(() => {
+  
+  // Check if user is logged in - recompute on every render to get fresh auth state
+  const isLoggedIn = (() => {
     try {
-      return !!localStorage.getItem('token');
+      return !!localStorage.getItem('authToken');
     } catch (error) {
       return false;
     }
-  }, [introComplete]);
+  })();
 
   const handleIntroComplete = () => {
     setIntroComplete(true);
   };
 
+  // Show intro only on first visit to root
   const shouldShowIntro =
-    !introComplete && (location.pathname === '/' || location.pathname === '/auth');
+    !introComplete && location.pathname === '/';
 
   return (
     <>

@@ -61,6 +61,7 @@ class Blockchain:
         self.auto_mine = auto_mine
         self.admin_addresses = admin_addresses or []
         self.max_pending_transactions = 1000  # ===== MEMPOOL SIZE LIMIT =====
+        self.claimed_faucet_addresses = set()  # ===== FAUCET TRACKING =====
         self.lock = RLock()
         
         # ===== STEP 1: TRY TO LOAD FROM DATABASE =====
@@ -270,11 +271,13 @@ class Blockchain:
                 tx_obj.public_key = transaction_dict['public_key']
                 
                 if not tx_obj.is_valid():
+                    public_key = transaction_dict.get('public_key') or ''
+                    pk_display = public_key[:50] + "..." if len(public_key) > 50 else public_key
                     return False, {
                         "error": "invalid_signature",
                         "message": "Transaction signature validation failed",
                         "from_address": transaction_dict['from_address'],
-                        "public_key": transaction_dict['public_key'][:50] + "..." if len(transaction_dict['public_key']) > 50 else transaction_dict['public_key']
+                        "public_key": pk_display
                     }
             
             except Exception as e:
@@ -374,6 +377,11 @@ class Blockchain:
             dict: The newly mined and added block (as dict), or None on failure
         """
         with self.lock:
+            # ===== GUARD: Check if mempool is empty =====
+            if not self.pending_transactions:
+                logger.warning("⚠️  Cannot mine: no pending transactions in mempool")
+                return None
+            
             # ===== STEP 1: CREATE MINING REWARD TRANSACTION =====
             mining_reward_tx = {
                 "from_address": None,
@@ -550,11 +558,10 @@ class Blockchain:
                 - (False, error_reason) on failure
         """
         with self.lock:
-            # ===== CHECK 1: Verify address has no balance =====
-            current_balance = self.get_balance(user_address)
-            
-            if current_balance > 0:
-                return False, f"Address already has {current_balance} CC. Faucet only works for new addresses."
+            # ===== CHECK 1: Verify address hasn't claimed faucet before =====
+            if user_address in self.claimed_faucet_addresses:
+                current_balance = self.get_balance(user_address)
+                return False, f"Address {user_address[:12]}... already claimed faucet. Current balance: {current_balance} CC."
             
             # ===== CHECK 2: Create faucet transaction =====
             faucet_tx = {
@@ -571,6 +578,8 @@ class Blockchain:
             success, msg = self.add_transaction(faucet_tx)
             
             if success:
+                # Mark address as having claimed faucet
+                self.claimed_faucet_addresses.add(user_address)
                 logger.info(f"💰 Faucet: Granted 100 CC to {user_address}")
             else:
                 logger.warning(f"⚠️  Faucet: Failed to grant coins to {user_address}: {msg}")

@@ -16,7 +16,7 @@ import RecoveryPhraseModal from '../components/auth/RecoveryPhraseModal';
 import DecryptedText from '../components/effects/DecryptedText';
 import axios from 'axios';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 
 const Auth = () => {
   const navigate = useNavigate();
@@ -86,7 +86,7 @@ const Auth = () => {
 
       const { access_token, username } = response.data;
 
-      localStorage.setItem('token', access_token);
+      localStorage.setItem('authToken', access_token);
       localStorage.setItem('username', username);
       localStorage.setItem(
         'auth_snapshot',
@@ -148,7 +148,7 @@ const Auth = () => {
 
       const { access_token, username, recovery_phrase } = response.data;
 
-      localStorage.setItem('token', access_token);
+      localStorage.setItem('authToken', access_token);
       localStorage.setItem('username', username);
       localStorage.setItem(
         'auth_snapshot',
@@ -254,8 +254,9 @@ const Auth = () => {
               <div className="text-center">
                 <button
                   type="button"
-                  className="text-cc-silver-400 hover:text-cc-silver-300 text-sm transition-colors"
-                  onClick={() => alert('Contact admin for password reset')}
+                  className="text-cc-silver-400 hover:text-cc-silver-300 text-sm transition-colors disabled:opacity-50"
+                  disabled
+                  title="Password reset feature coming soon"
                 >
                   Forgot password?
                 </button>
@@ -359,7 +360,11 @@ const Auth = () => {
 
       <RecoveryPhraseModal
         isOpen={showRecoveryModal}
-        onClose={() => setShowRecoveryModal(false)}
+        onClose={() => {
+          // Navigate to dashboard on close (user has seen/stored the recovery phrase)
+          setShowRecoveryModal(false);
+          navigate('/dashboard');
+        }}
         recoveryPhrase={recoveryPhrase}
         onConfirm={handleRecoveryConfirm}
       />
